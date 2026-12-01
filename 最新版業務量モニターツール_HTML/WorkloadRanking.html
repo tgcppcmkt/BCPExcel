@@ -198,9 +198,13 @@
     .commit-visible .ca-check-button.checked, .ca-table tr.committed .ca-check-button { display: none; }
     .ca-table tr.ca-unchecked .ca-commit-action { display: none; }
     .ca-commit-button { width: 100%; height: 31px; padding: 4px 5px; border: 1px solid #a69abd; border-radius: 5px; background: #e1dceb; color: #77698f; font-size: 11px; white-space: nowrap; cursor: default; }
+    .ca-commit-action label { cursor: pointer; white-space: nowrap; }
+    .ca-commit-action input { vertical-align: middle; accent-color: #285e9f; }
     .staff-commit-control { display: none; }
     .commit-visible .staff-commit-control { display: block; }
     .staff-commit-control .ca-commit-button { width: auto; height: auto; margin-top: 3px; padding: 2px 6px; }
+    .staff-commit-control .batch-ready { color: #fff; background: #285e9f; border-color: #174983; }
+    .staff-commit-control .batch-ready:not(:disabled):hover { background: #1e4f8b; }
     .staff-commit-control .ca-commit-button[aria-pressed="true"] { color: #8c233d; background: #f9d6de; border-color: #b34f68; }
     .staff-commit-control .ca-commit-button[aria-pressed="true"]:not(:disabled):hover { background: #f4c1ce; }
     .support-slot { position: relative; display: inline-block; width: 32%; height: 30px; margin-right: 2%; vertical-align: middle; }
@@ -394,6 +398,8 @@
       .capacity-log-button { color: #203654; background: #bfd6fa; border-color: #9eb8de; }
       .capacity-log-button:hover { color: #203654; background: #aac8f1; border-color: #bdd6ff; }
       .capacity-log-button:disabled, .ca-commit-button { color: var(--wm-grey-text); background: var(--wm-grey); border-color: var(--wm-border); }
+      .staff-commit-control .batch-ready { color: #142b47; background: #a8ceff; border-color: #8cbdff; }
+      .staff-commit-control .batch-ready:not(:disabled):hover { background: #c1ddff; color: #142b47; }
       .staff-commit-control .ca-commit-button[aria-pressed="true"] { color: var(--wm-red); background: var(--wm-red-bg); border-color: #bf8c9e; }
       .staff-commit-control .ca-commit-button[aria-pressed="true"]:not(:disabled):hover { background: #593a48; }
       .search-clear { color: var(--wm-muted); }
@@ -643,9 +649,10 @@
     function staffCommitButtonHTML(staff) {
       if (!staffCommitCheckSatisfied(staff)) { return ""; }
       var done = staffCommitted(staff), reviewing = !done && !!staff.commitReviewId;
-      var label = done ? "コミット済み" : reviewing ? "コミット確認中" : "コミット";
-      var title = done ? label : !sharingReady() ? "共有フォルダを接続してください" : reviewing ? "コミット確認中の表示を解除します" : "コミットを確認中であることを共有します";
-      return '<button type="button" class="ca-commit-button" id="staff-commit-' + staff.id + '"' + (savingCommitReviewId === staff.id || done || !sharingReady() ? ' disabled="disabled"' : '') + ' title="' + title + '" aria-label="' + esc(staff.name) + 'の' + label + '"' + (done ? '' : ' aria-pressed="' + reviewing + '"') + ' onclick="WorkloadUI.toggleStaffCommitReview(\'' + staff.id + '\')">' + label + '</button>';
+      var count = reviewing ? staff.cas.filter(function (ca) { return ca.commitSelected; }).length : 0;
+      var label = count ? "選択した" + count + " CAをコミット" : done ? "コミット済み" : reviewing ? "コミット確認中" : "コミット";
+      var title = done || count ? label : !sharingReady() ? "共有フォルダを接続してください" : reviewing ? "コミット確認中の表示を解除します" : "コミットを確認中であることを共有します";
+      return '<button type="button" class="ca-commit-button' + (count ? ' batch-ready' : '') + '" id="staff-commit-' + staff.id + '"' + (savingCommitReviewId === staff.id || done || !sharingReady() ? ' disabled="disabled"' : '') + ' title="' + title + '" aria-label="' + esc(staff.name) + 'の' + label + '"' + (done || count ? '' : ' aria-pressed="' + reviewing + '"') + ' onclick="WorkloadUI.' + (count ? 'commitSelectedCAs' : 'toggleStaffCommitReview') + '(\'' + staff.id + '\')">' + label + '</button>';
     }
     function refreshStaffCommit(staff) {
       var control = byId("staff-commit-control-" + staff.id);
@@ -856,7 +863,7 @@
       notice.style.display = sharedError ? "block" : "none";
     }
     function projectShared(data) {
-      var i, j, ca, key, list, mark, n, row, same, staff, wanted, staffWanted, reviewId, wasReviewing, wasMatch;
+      var i, j, ca, key, list, mark, n, row, same, staff, wanted, staffWanted, reviewId, reviewChanged, wasReviewing, wasMatch;
       var active = {}, commits = {}, checks = {}, requests = {}, changes = { cas: [], counts: false, staffs: {}, rebuild: {}, reviewStaffs: [], searchMatches: false };
       /* 履歴は一度だけ組織＋CA名で索引化する。CAごとの全履歴走査を避ける。 */
       if (sharedSnapshot) {
@@ -882,7 +889,8 @@
         wasReviewing = !!staff.commitReviewActive;
         row = sharedSnapshot && requests[WorkloadShare.keyOf(commitReviewOrganization, staff.id)];
         reviewId = row ? row.id : "";
-        if ((staff.commitReviewId || "") !== reviewId) {
+        reviewChanged = (staff.commitReviewId || "") !== reviewId;
+        if (reviewChanged) {
           staff.commitReviewId = reviewId;
           changes.staffs["@" + staff.id] = staff;
         }
@@ -893,6 +901,7 @@
           key = sharedSnapshot ? WorkloadShare.keyOf(ca.organization, ca.name) : "";
           list = active[key] || []; mark = commits[key]; wanted = requests[key];
           if (wanted) { staffWanted = true; }
+          if (reviewChanged || mark) { ca.commitSelected = false; }
           same = (ca.committedAt || "") === (mark ? mark.committedAt : "") && ca.supports.length === list.length && ca.checked === !!checks[key] && (ca.supportRequestId || "") === (wanted ? wanted.id : "");
           for (n = 0; same && n < list.length; n++) {
             if (ca.supports[n] !== list[n].supportName || !ca.supportEntries || ca.supportEntries[n] !== list[n].id) { same = false; }
@@ -916,7 +925,7 @@
         }
         if (searchText && wasMatch !== matches(staff)) { changes.searchMatches = true; }
         staff.commitReviewActive = !!reviewId && staffCommitCheckSatisfied(staff);
-        if (wasReviewing !== staff.commitReviewActive) { changes.reviewStaffs.push(staff); }
+        if (reviewChanged || wasReviewing !== staff.commitReviewActive) { changes.reviewStaffs.push(staff); }
       }
       return changes;
     }
@@ -967,7 +976,10 @@
       changes.reviewStaffs.forEach(function (staff) {
         staff.cas.forEach(function (ca) {
           var button = byId("commit-" + ca.id);
-          if (button) { button.disabled = caCommitDisabled(ca); }
+          if (button) {
+            button.disabled = caCommitDisabled(ca);
+            if (button.type === "checkbox") { button.checked = !!ca.commitSelected; }
+          }
         });
       });
       if (renderCheckOverview()) { resizeRanking(); }
@@ -1139,7 +1151,13 @@
       html.push('</td>');
       html.push('<td class="ca-check-cell">');
       if (displayMode === "weekday") { html.push('<button type="button" id="ca-check-' + ca.id + '" class="ca-check-button' + (ca.checked ? ' checked' : '') + '"' + (ca.checked || ca.committedAt || !sharingReady() ? ' disabled="disabled"' : '') + ' aria-pressed="' + (ca.checked ? 'true' : 'false') + '" title="' + (ca.checked ? 'CAチェック済' : 'CAを確認後、サポート・コミットを有効にします') + '" onclick="WorkloadUI.requestCACheck(\'' + ca.id + '\')">' + (ca.checked ? 'CAチェック済' : 'CAチェック未') + '</button>'); }
-      html.push('<span class="ca-commit-action"><button type="button" class="ca-commit-button" id="commit-' + ca.id + '"' + (caCommitDisabled(ca) ? ' disabled="disabled"' : '') + ' title="' + (ca.committedAt ? 'コミットを取り消します（コミット時刻：' + esc(ca.committedAt) + '）' : 'このCAをコミット完了にします') + '" aria-label="' + esc(ca.name) + ' CAの' + (ca.committedAt ? 'コミット取消' : 'コミット') + '" onclick="WorkloadUI.requestCommit(\'' + ca.id + '\')">' + (ca.committedAt ? 'コミット取消' : 'コミット') + '</button></span></td>');
+      html.push('<span class="ca-commit-action">');
+      if (ca.committedAt) {
+        html.push('コミット済み<button type="button" class="ca-commit-button" id="commit-' + ca.id + '"' + (caCommitDisabled(ca) ? ' disabled' : '') + ' title="コミットを取り消します（コミット時刻：' + esc(ca.committedAt) + '）" aria-label="' + esc(ca.name) + ' CAのコミット取消" onclick="WorkloadUI.cancelCommit(\'' + ca.id + '\')">コミット取消</button>');
+      } else {
+        html.push('<label><input type="checkbox" id="commit-' + ca.id + '"' + (ca.commitSelected ? ' checked' : '') + (caCommitDisabled(ca) ? ' disabled' : '') + ' aria-label="' + esc(ca.name) + ' CAをコミット対象に選択" onchange="WorkloadUI.selectCommitCA(\'' + ca.id + '\', this)" /> 選択</label>');
+      }
+      html.push('</span></td>');
       html.push('<td class="ca-unsorted">' + format(unsorted) + '</td>');
       if (displayMode === "weekday") { html.push('<td class="ca-unread">' + format(unread) + '</td><td class="ca-flag">' + format(flag) + '</td>'); }
       html.push('<td class="ca-total">' + format(unread + flag) + '</td>');
@@ -1594,26 +1612,45 @@
         applyShared(true); shareStatus();
       });
     }
-    function requestCommit(caId) {
-      var ca = findCA(caId), button;
-      if (shareWriteBusy || importBusy || pendingRemoval || !ca || (!ca.committedAt && new Date().getHours() < 17)) { return; }
-      if (!ca.committedAt && !caCheckSatisfied(ca)) { return; }
-      if (!commitSupport(true, function () { requestCommit(caId); })) { return; }
-      if (ca.committedAt) { cancelCommit(caId); return; }
-      if (caCommitDisabled(ca)) { return; }
-      if (!window.confirm(ca.name + " CAはコミット完了でよいでしょうか？\n組織：" + ca.organization)) { return; }
-      button = byId("commit-" + caId); if (button) { button.disabled = true; }
-      setShareBusy(true);
-      WorkloadShare.commitCA(ca, function (error, snapshot) {
-        setShareBusy(false);
-        if (error) { if (button) { button.disabled = false; } sharedSaveError(error, snapshot); return; }
+    function selectCommitCA(caId, input) {
+      var ca = findCA(caId);
+      if (!ca) { return; }
+      if (shareWriteBusy || importBusy || pendingRemoval || ca.committedAt || caCommitDisabled(ca) || new Date().getHours() < 17) {
+        input.checked = !!ca.commitSelected; return;
+      }
+      ca.commitSelected = input.checked;
+      refreshStaffCommit(caStaffIndex["@" + caId]); refreshStaffPin();
+    }
+    function showBatchResult(result) {
+      if (result) { toast(result.committed + " CAをコミットしました。" + (result.skipped ? "　" + result.skipped + " CAはすでに完了しています。" : "")); }
+    }
+    function clearCommitSelection(ca) {
+      ca.commitSelected = false;
+      var input = byId("commit-" + ca.id);
+      if (input && input.type === "checkbox") { input.checked = false; }
+    }
+    function commitSelectedCAs(staffId) {
+      var staff = staffIndex["@" + staffId];
+      if (!staff || !staff.commitReviewActive || !sharingReady() || new Date().getHours() < 17 ||
+          shareWriteBusy || importBusy || pendingRemoval || WorkloadBrowser.isChoosing()) { return; }
+      if (!commitSupport(true, function () { commitSelectedCAs(staffId); })) { return; }
+      var selected = staff.cas.filter(function (ca) { return ca.commitSelected && !ca.committedAt && caCheckSatisfied(ca); });
+      if (!selected.length || !window.confirm(staff.name + "さんの選択した" + selected.length + " CAをコミットしますか？")) { return; }
+      savingCommitReviewId = staffId;
+      setShareBusy(true); refreshStaffCommit(staff); refreshStaffPin();
+      WorkloadShare.commitCAs(staff, selected, function (error, snapshot, result) {
+        savingCommitReviewId = "";
+        setShareBusy(false); refreshStaffCommit(staff);
+        if (error) { sharedSaveError(error, snapshot); return; }
+        selected.forEach(clearCommitSelection);
         if (snapshot) { sharedSnapshot = snapshot; } sharedError = "";
-        applyShared(true); shareStatus(); toast(ca.name + " CAをコミット完了にしました。");
+        applyShared(true); refreshStaffCommit(staff); refreshStaffPin(); shareStatus(); showBatchResult(result);
       });
     }
     function cancelCommit(caId) {
       var ca = findCA(caId), button = byId("commit-" + caId);
-      if (!ca || !ca.committedAt || shareWriteBusy) { return; }
+      if (!ca || !ca.committedAt || shareWriteBusy || importBusy || pendingRemoval) { return; }
+      if (!commitSupport(true, function () { cancelCommit(caId); })) { return; }
       if (button) { button.disabled = true; }
       setShareBusy(true);
       WorkloadShare.cancelCommitCA(ca, sharedSnapshot ? sharedSnapshot.revision : -1, function (error, snapshot) {
@@ -1798,7 +1835,7 @@
       setMode: setMode, setWeekendItem: setWeekendItem,
       refreshBrowserShare: function () { sharedVersion = ""; applyShared(true); renderTable(true); },
       canChooseBrowserFiles: function () { return !(importBusy || shareWriteBusy || editing || pendingSupport || pendingRemoval); },
-      browserWriteRecovered: function (action, snapshot) {
+      browserWriteRecovered: function (action, snapshot, result) {
         var ca;
         if (snapshot && snapshot.mode && snapshot.mode !== displayMode) { return; }
         if (snapshot) { sharedSnapshot = snapshot; }
@@ -1809,12 +1846,25 @@
         }
         if (action.kind === "finish" && pendingRemoval && pendingRemoval.entryId === action.entryId) { closeRemoval(); }
         sharedError = ""; applyShared(true); shareStatus();
+        if (action.kind === "commitBatch") {
+          var staff = staffIndex["@" + action.caName];
+          if (staff && staff.commitReviewId === action.requestId) {
+            var submitted = new Set(action.cas.map(function (row) { return WorkloadShare.keyOf(row.organization, row.caName); }));
+            staff.cas.forEach(function (ca) {
+              if (ca.commitSelected && submitted.has(WorkloadShare.keyOf(ca.organization, ca.name))) { clearCommitSelection(ca); }
+            });
+            refreshStaffCommit(staff); refreshStaffPin();
+          }
+          showBatchResult(result);
+        }
       },
       applyCapturedTime: applyCapturedTime,
       capturedTimeKey: capturedTimeKey,
       requestLogAggregate: requestLogAggregate,
       toggleStaffCommitReview: toggleStaffCommitReview,
-      requestCommit: requestCommit,
+      selectCommitCA: selectCommitCA,
+      commitSelectedCAs: commitSelectedCAs,
+      cancelCommit: cancelCommit,
       requestCACheck: requestCACheck,
       requestSupportWanted: requestSupportWanted,
       showCALinkStatus: showCALinkStatus,
