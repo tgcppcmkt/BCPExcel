@@ -140,8 +140,6 @@
     .staff-name-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
     .ca-count { margin-left: 0; color: #586780; font-size: 10px; font-weight: 600; }
     .staff-ca-meta { display: block; white-space: nowrap; vertical-align: middle; font-size: 10px; line-height: 16px; }
-    .staff-ca-check { display: inline-block; margin-left: 8px; color: #a83e53; font-size: 10px; font-weight: 700; line-height: 1.5; }
-    .staff-ca-check.checked { color: #2f7351; }
     .expand-indicator { position: absolute; right: 1px; top: 6px; width: 21px; height: 21px; border-radius: 5px; background: #dce3ed; color: #536179; text-align: center; line-height: 20px; font-size: 15px; font-weight: 600; }
     .expanded .expand-indicator { background: #e8e3f8; color: #5945ac; }
     .metric-value { font-family: "Segoe UI", Meiryo, sans-serif; font-size: 18px; line-height: 1.3; font-weight: 700; color: #3d4f69; }
@@ -151,7 +149,7 @@
     .load-track { width: 69px; height: 4px; margin: 6px 0 0 auto; border-radius: 3px; background: #e9e3f3; text-align: left; overflow: hidden; }
     .load-fill { display: block; height: 4px; border-radius: 3px; background: #ac98ce; }
     .staff-row.committed td { background: #d6dce5; color: #535e6e; }
-    .staff-row.committed .staff-name, .staff-row.committed .metric-value, .staff-row.committed .support-count, .staff-row.committed .ca-count, .staff-row.committed .staff-ca-check { color: #535e6e; }
+    .staff-row.committed .staff-name, .staff-row.committed .metric-value, .staff-row.committed .support-count, .staff-row.committed .ca-count, .staff-row.committed .staff-check-control .check-done { color: #535e6e; }
     .staff-row.committed .rank-number, .staff-row.committed .team-badge, .staff-row.committed .expand-indicator { color: #535e6e; background: #cfd6e0; border-color: #d1d7df; }
     .staff-row.committed .load-track { background: #c4ccd8; }
     .detail-row td.detail-cell { background: #e1e5ed; padding: 0 0 12px; border-bottom: 1px solid #e9edf4; }
@@ -201,7 +199,11 @@
     .ca-commit-action label { cursor: pointer; white-space: nowrap; }
     .ca-commit-action input { vertical-align: middle; accent-color: #285e9f; }
     .staff-commit-control { display: none; }
-    .commit-visible .staff-commit-control { display: block; }
+    .commit-visible .staff-commit-control, .staff-commit-control.staff-check-control { display: block; }
+    .ca-check-selection { white-space: nowrap; }
+    .ca-table tr.committed .ca-check-selection { display: none; }
+    .ca-check-selection input { vertical-align: middle; accent-color: #285e9f; }
+    .staff-check-control .check-done { color: #286546; }
     .staff-commit-control .ca-commit-button { width: auto; height: auto; margin-top: 3px; padding: 2px 6px; }
     .staff-commit-control .batch-ready { color: #fff; background: #285e9f; border-color: #174983; }
     .staff-commit-control .batch-ready:not(:disabled):hover { background: #1e4f8b; }
@@ -378,8 +380,7 @@
       .primary .summary-caption { color: #d6e4fa; }
       .prototype-badge, .team-badge, .expand-indicator { background: var(--wm-raised); color: var(--wm-muted); border-color: var(--wm-border); }
       .capacity-state { background: var(--wm-green-bg); color: var(--wm-green); }
-      .capacity-value, .capacity-unit, .capacity-equation strong, .support-count,
-      .staff-ca-check.checked { color: var(--wm-green); }
+      .capacity-value, .capacity-unit, .capacity-equation strong, .support-count { color: var(--wm-green); }
       .capacity-equation { color: var(--wm-text); }
       .capacity-card.negative .capacity-value, .capacity-card.negative .capacity-state { color: var(--wm-red); }
       .capacity-card.negative .capacity-state { background: var(--wm-red-bg); }
@@ -400,6 +401,7 @@
       .capacity-log-button:disabled, .ca-commit-button { color: var(--wm-grey-text); background: var(--wm-grey); border-color: var(--wm-border); }
       .staff-commit-control .batch-ready { color: #142b47; background: #a8ceff; border-color: #8cbdff; }
       .staff-commit-control .batch-ready:not(:disabled):hover { background: #c1ddff; color: #142b47; }
+      .staff-check-control .check-done { color: var(--wm-green); }
       .staff-commit-control .ca-commit-button[aria-pressed="true"] { color: var(--wm-red); background: var(--wm-red-bg); border-color: #bf8c9e; }
       .staff-commit-control .ca-commit-button[aria-pressed="true"]:not(:disabled):hover { background: #593a48; }
       .search-clear { color: var(--wm-muted); }
@@ -426,7 +428,7 @@
       .ca-table tr.ca-unchecked td { background: #252b35; }
       .ca-check-button, .support-request-toggle.requested { color: var(--wm-red); background: var(--wm-red-bg); border-color: #bf8c9e; }
       .ca-check-button.checked, .ca-table tr.committed .ca-check-button.checked { color: var(--wm-green); background: var(--wm-green-bg); border-color: #82a993; }
-      .support-wanted, .team-ca-check-count, .staff-ca-check, .prototype-note.share-error,
+      .support-wanted, .team-ca-check-count, .prototype-note.share-error,
       .browser-note.error, .browser-conflict, .ca-link-message { color: var(--wm-red); }
       .support-request-toggle input { accent-color: #f3b8c5; }
       .support-filled { color: var(--wm-text); background: var(--wm-raised); border-color: #7b8ba3; }
@@ -442,7 +444,7 @@
       .staff-row.committed td, .ca-table tr.committed td { background: var(--wm-grey); color: var(--wm-grey-text); }
       .staff-row.committed .staff-name, .staff-row.committed .metric-value,
       .staff-row.committed .support-count, .staff-row.committed .ca-count,
-      .staff-row.committed .staff-ca-check, .ca-table tr.committed .ca-name-label,
+      .staff-row.committed .staff-check-control .check-done, .ca-table tr.committed .ca-name-label,
       .ca-table tr.committed .ca-organization, .ca-table tr.committed .ca-total { color: var(--wm-grey-text); }
       .staff-row.committed .rank-number, .staff-row.committed .team-badge,
       .staff-row.committed .expand-indicator, .ca-table tr.committed button:disabled { color: var(--wm-grey-text); background: #242830; border-color: #737e91; }
@@ -499,8 +501,8 @@
     var pendingSupport = null, supportBlurTimer = null;
     var toastTimer = null;
     var commitTimer = null;
-    var savingCommitReviewId = "";
-    var commitReviewOrganization = "@WorkloadStaffCommitNotice";
+    var savingCommitReviewId = "", savingCheckReviewId = "";
+    var commitReviewOrganization = "@WorkloadStaffCommitNotice", checkReviewOrganization = "@WorkloadStaffCheckNotice";
     var sharedSnapshot = null, sharedVersion = "", sharedError = "", sharedRetrying = false, shareWriteBusy = false;
     var searchText = "";
     var sortKey = "total";
@@ -678,23 +680,36 @@
       return count;
     }
     function staffCheckHTML(staff) {
-      if (displayMode === "weekend") { return ""; }
-      var checked = uncheckedCountFor(staff) === 0;
-      return '<span id="staff-check-' + staff.id + '" class="staff-ca-check' + (checked ? ' checked' : '') + '">' + (checked ? 'CAチェック済' : 'CAチェック未') + '</span>';
+      var done = uncheckedCountFor(staff) === 0, reviewing = !done && !!staff.checkReviewId;
+      var count = reviewing ? staff.cas.filter(function (ca) { return ca.checkSelected; }).length : 0;
+      var label = count ? "選択した" + count + " CAをチェック" : done ? "CAチェック済" : reviewing ? "CAチェック確認中" : "CAチェック未";
+      var title = !done && !sharingReady() ? "共有フォルダを接続してください" :
+        count || done ? label : reviewing ? "CAチェック確認中の表示を解除します" : "担当CAのチェックを開始します";
+      return '<button type="button" class="ca-commit-button' + (count ? ' batch-ready' : done ? ' check-done' : '') +
+        '" id="staff-check-' + staff.id + '"' + (done || savingCheckReviewId === staff.id || !sharingReady() ? ' disabled="disabled"' : '') +
+        ' title="' + title + '" aria-label="' + esc(staff.name) + 'の' + label + '"' +
+        (done || count ? '' : ' aria-pressed="' + reviewing + '"') +
+        ' onclick="WorkloadUI.' + (count ? 'checkSelectedCAs' : 'toggleStaffCheckReview') + '(\'' + staff.id + '\')">' + label + '</button>';
+    }
+    function refreshStaffCheck(staff) {
+      var control = byId("staff-check-action-" + staff.id);
+      if (control) {
+        var html = staffCheckHTML(staff);
+        if (control.innerHTML !== html) { control.innerHTML = html; }
+      }
+    }
+    function caCheckDisabled(ca) {
+      var staff = caStaffIndex["@" + ca.id];
+      return !!(displayMode !== "weekday" || !sharingReady() || ca.checked || ca.committedAt || !staff || !staff.checkReviewId);
     }
     function renderCheckOverview() {
-      var i, staff, pending, label, checked, name, key, teams = [], counts = {}, html = [], next, changed;
+      var i, staff, pending, name, key, teams = [], counts = {}, html = [], next, changed;
       var summary = byId("teamCheckSummary");
       if (displayMode === "weekend") {
         changed = teamCheckHTML !== ""; if (changed) { summary.innerHTML = ""; teamCheckHTML = ""; } summary.style.display = "none"; return changed;
       }
       for (i = 0; i < staffData.length; i++) {
-        staff = staffData[i]; pending = uncheckedCountFor(staff); checked = pending === 0;
-        label = byId("staff-check-" + staff.id);
-        if (label && label.className !== "staff-ca-check" + (checked ? " checked" : "")) {
-          label.className = "staff-ca-check" + (checked ? " checked" : "");
-          setText(label, checked ? "CAチェック済" : "CAチェック未");
-        }
+        staff = staffData[i]; pending = uncheckedCountFor(staff);
         if (!pending) { continue; }
         name = teamNameOf(staff); key = "@" + name;
         if (!Object.prototype.hasOwnProperty.call(counts, key)) { teams.push(name); counts[key] = 0; }
@@ -863,8 +878,8 @@
       notice.style.display = sharedError ? "block" : "none";
     }
     function projectShared(data) {
-      var i, j, ca, key, list, mark, n, row, same, staff, wanted, staffWanted, reviewId, reviewChanged, wasReviewing, wasMatch;
-      var active = {}, commits = {}, checks = {}, requests = {}, changes = { cas: [], counts: false, staffs: {}, rebuild: {}, reviewStaffs: [], searchMatches: false };
+      var i, j, ca, key, list, mark, n, row, same, staff, wanted, staffWanted, reviewId, reviewChanged, checkReviewId, checkReviewChanged, wasReviewing, wasMatch;
+      var active = {}, commits = {}, checks = {}, requests = {}, changes = { cas: [], counts: false, staffs: {}, rebuild: {}, reviewStaffs: [], checkReviewStaffs: [], searchMatches: false };
       /* 履歴は一度だけ組織＋CA名で索引化する。CAごとの全履歴走査を避ける。 */
       if (sharedSnapshot) {
         for (i = 0; i < sharedSnapshot.supports.length; i++) {
@@ -894,6 +909,14 @@
           staff.commitReviewId = reviewId;
           changes.staffs["@" + staff.id] = staff;
         }
+        row = sharedSnapshot && displayMode === "weekday" && requests[WorkloadShare.keyOf(checkReviewOrganization, staff.id)];
+        checkReviewId = row ? row.id : "";
+        checkReviewChanged = (staff.checkReviewId || "") !== checkReviewId;
+        if (checkReviewChanged) {
+          staff.checkReviewId = checkReviewId;
+          changes.staffs["@" + staff.id] = staff;
+          changes.checkReviewStaffs.push(staff);
+        }
         for (j = 0; j < data[i].cas.length; j++) {
           ca = data[i].cas[j];
           ca.supportEntries = ca.supportEntries || []; ca.committedAt = ca.committedAt || "";
@@ -902,6 +925,7 @@
           list = active[key] || []; mark = commits[key]; wanted = requests[key];
           if (wanted) { staffWanted = true; }
           if (reviewChanged || mark) { ca.commitSelected = false; }
+          if (ca.checkSelected && (checkReviewChanged || checks[key] || mark)) { ca.checkSelected = false; }
           same = (ca.committedAt || "") === (mark ? mark.committedAt : "") && ca.supports.length === list.length && ca.checked === !!checks[key] && (ca.supportRequestId || "") === (wanted ? wanted.id : "");
           for (n = 0; same && n < list.length; n++) {
             if (ca.supports[n] !== list[n].supportName || !ca.supportEntries || ca.supportEntries[n] !== list[n].id) { same = false; }
@@ -968,7 +992,7 @@
         }
         for (key in changes.staffs) {
           if (!Object.prototype.hasOwnProperty.call(changes.staffs, key)) { continue; }
-          staff = changes.staffs[key]; refreshStaffSupport(staff); refreshStaffCommit(staff);
+          staff = changes.staffs[key]; refreshStaffSupport(staff); refreshStaffCommit(staff); refreshStaffCheck(staff);
         }
         if (sortKey === "supportRequest" || changes.searchMatches) { renderTable(); }
         else if (force && !editing && byId("supportInput")) { renderTable(true); }
@@ -979,6 +1003,14 @@
           if (button) {
             button.disabled = caCommitDisabled(ca);
             if (button.type === "checkbox") { button.checked = !!ca.commitSelected; }
+          }
+        });
+      });
+      changes.checkReviewStaffs.forEach(function (staff) {
+        staff.cas.forEach(function (ca) {
+          var input = byId("ca-check-" + ca.id);
+          if (input && input.type === "checkbox") {
+            input.disabled = caCheckDisabled(ca); input.checked = !!ca.checkSelected;
           }
         });
       });
@@ -1150,7 +1182,16 @@
       if (ca.organization) { html.push('<span class="ca-organization" title="組織：' + esc(ca.organization) + '">' + esc(ca.organization) + '</span>'); }
       html.push('</td>');
       html.push('<td class="ca-check-cell">');
-      if (displayMode === "weekday") { html.push('<button type="button" id="ca-check-' + ca.id + '" class="ca-check-button' + (ca.checked ? ' checked' : '') + '"' + (ca.checked || ca.committedAt || !sharingReady() ? ' disabled="disabled"' : '') + ' aria-pressed="' + (ca.checked ? 'true' : 'false') + '" title="' + (ca.checked ? 'CAチェック済' : 'CAを確認後、サポート・コミットを有効にします') + '" onclick="WorkloadUI.requestCACheck(\'' + ca.id + '\')">' + (ca.checked ? 'CAチェック済' : 'CAチェック未') + '</button>'); }
+      if (displayMode === "weekday") {
+        if (ca.checked) {
+          html.push('<button type="button" id="ca-check-' + ca.id + '" class="ca-check-button checked" disabled aria-pressed="true" title="CAチェック済">CAチェック済</button>');
+        } else {
+          html.push('<label class="ca-check-selection"><input type="checkbox" id="ca-check-' + ca.id + '"' +
+            (ca.checkSelected ? ' checked' : '') + (caCheckDisabled(ca) ? ' disabled' : '') +
+            ' aria-label="' + esc(ca.name) + ' CAをチェック対象に選択" onchange="WorkloadUI.selectCheckCA(\'' +
+            ca.id + '\', this)" /> CAチェック</label>');
+        }
+      }
       html.push('<span class="ca-commit-action">');
       if (ca.committedAt) {
         html.push('コミット済み<button type="button" class="ca-commit-button" id="commit-' + ca.id + '"' + (caCommitDisabled(ca) ? ' disabled' : '') + ' title="コミットを取り消します（コミット時刻：' + esc(ca.committedAt) + '）" aria-label="' + esc(ca.name) + ' CAのコミット取消" onclick="WorkloadUI.cancelCommit(\'' + ca.id + '\')">コミット取消</button>');
@@ -1295,7 +1336,8 @@
         barWidth = maxTotal ? Math.round(t.total / maxTotal * 100) : 0;
         html.push('<tr class="' + staffRowClass(staff, opened) + '" id="staff-row-' + staff.id + '">');
         html.push('<td class="rank-cell"><span class="rank-number' + (i < 3 ? ' leading' : '') + '">' + (i + 1) + '</span></td>');
-        html.push('<td class="staff-cell"><button type="button" class="staff-name" id="staff-button-' + staff.id + '" aria-expanded="' + (opened ? 'true' : 'false') + '" aria-controls="detail-' + staff.id + '" title="担当CAごとの内訳を' + (opened ? '閉じる' : '開く') + '" onclick="WorkloadUI.toggleStaff(\'' + staff.id + '\')"><span class="staff-name-label" title="' + esc(staff.name) + '">' + esc(staff.name) + '</span><span class="staff-ca-meta"><span class="ca-count">' + staff.cas.length + ' CA</span>' + staffCheckHTML(staff) + '</span><span class="expand-indicator" aria-hidden="true">' + (opened ? '−' : '＋') + '</span></button>');
+        html.push('<td class="staff-cell"><button type="button" class="staff-name" id="staff-button-' + staff.id + '" aria-expanded="' + (opened ? 'true' : 'false') + '" aria-controls="detail-' + staff.id + '" title="担当CAごとの内訳を' + (opened ? '閉じる' : '開く') + '" onclick="WorkloadUI.toggleStaff(\'' + staff.id + '\')"><span class="staff-name-label" title="' + esc(staff.name) + '">' + esc(staff.name) + '</span><span class="staff-ca-meta"><span class="ca-count">' + staff.cas.length + ' CA</span></span><span class="expand-indicator" aria-hidden="true">' + (opened ? '−' : '＋') + '</span></button>');
+        if (displayMode === "weekday") { html.push('<span class="staff-commit-control staff-check-control" id="staff-check-action-' + staff.id + '">' + staffCheckHTML(staff) + '</span>'); }
         if (staff.cas.length) { html.push('<span class="staff-commit-control" id="staff-commit-control-' + staff.id + '">' + staffCommitButtonHTML(staff) + '</span>'); }
         html.push('</td>');
         if (displayMode === "weekday") { html.push('<td class="team-cell"><button type="button" class="team-badge' + (selectedTeam === teamNameOf(staff) ? ' active' : '') + '" id="team-button-' + staff.id + '" aria-label="' + esc(teamNameOf(staff)) + 'のランキングを表示" aria-pressed="' + (selectedTeam === teamNameOf(staff) ? 'true' : 'false') + '" title="' + esc(teamNameOf(staff)) + 'のランキングを表示' + (excludedReason(staff) ? ' ／ 件数・対応余力の対象から除外：' + esc(excludedReason(staff)) : '') + '" onclick="WorkloadUI.filterByTeam(\'' + staff.id + '\')">' + esc(teamNameOf(staff)) + '</button></td>'); }
@@ -1660,17 +1702,52 @@
         applyShared(true); shareStatus(); toast(ca.name + " CAのコミットを取り消しました。");
       });
     }
-    function requestCACheck(caId) {
-      var ca = findCA(caId), button;
-      if (displayMode === "weekend" || shareWriteBusy || importBusy || pendingRemoval || !ca || ca.checked || ca.committedAt) { return; }
-      if (!commitSupport(true, function () { requestCACheck(caId); })) { return; }
-      button = byId("ca-check-" + caId); if (button) { button.disabled = true; }
-      setShareBusy(true);
-      WorkloadShare.checkCA(ca, function (error, snapshot) {
-        setShareBusy(false);
-        if (error) { if (button) { button.disabled = false; } sharedSaveError(error, snapshot); return; }
+    function canSaveStaffCheck(staff) {
+      return displayMode === "weekday" && staff && uncheckedCountFor(staff) > 0 && sharingReady() &&
+        !shareWriteBusy && !importBusy && !pendingRemoval && !WorkloadBrowser.isChoosing();
+    }
+    function selectCheckCA(caId, input) {
+      var ca = findCA(caId), staff = caStaffIndex["@" + caId];
+      if (!ca) { return; }
+      if (!canSaveStaffCheck(staff) || caCheckDisabled(ca)) { input.checked = !!ca.checkSelected; return; }
+      ca.checkSelected = input.checked;
+      refreshStaffCheck(staff); refreshStaffPin();
+    }
+    function showCheckResult(result) {
+      if (result) { toast(result.checked + " CAをチェック済みにしました。" + (result.skipped ? "　" + result.skipped + " CAはすでに完了しています。" : "")); }
+    }
+    function beginStaffCheckSave(staff) {
+      savingCheckReviewId = staff.id;
+      setShareBusy(true); refreshStaffCheck(staff); refreshStaffPin();
+    }
+    function finishStaffCheckSave(staff, error, snapshot, result) {
+      savingCheckReviewId = "";
+      setShareBusy(false);
+      if (error) { sharedSaveError(error, snapshot); }
+      else {
         if (snapshot) { sharedSnapshot = snapshot; } sharedError = "";
-        applyShared(true); shareStatus(); toast(ca.name + " CAをチェック済みにしました。");
+        applyShared(true); shareStatus(); showCheckResult(result);
+      }
+      refreshStaffCheck(staff); refreshStaffPin();
+    }
+    function toggleStaffCheckReview(staffId) {
+      var staff = staffIndex["@" + staffId];
+      if (!canSaveStaffCheck(staff) || !commitSupport(true, function () { toggleStaffCheckReview(staffId); })) { return; }
+      var review = { organization: checkReviewOrganization, name: staff.id, supportRequestId: staff.checkReviewId || "" };
+      beginStaffCheckSave(staff);
+      WorkloadShare.setSupportRequest(review, !review.supportRequestId, function (error, snapshot) {
+        finishStaffCheckSave(staff, error, snapshot);
+      });
+    }
+    function checkSelectedCAs(staffId) {
+      var staff = staffIndex["@" + staffId];
+      if (!canSaveStaffCheck(staff) || !staff.checkReviewId ||
+          !commitSupport(true, function () { checkSelectedCAs(staffId); })) { return; }
+      var selected = staff.cas.filter(function (ca) { return ca.checkSelected && !ca.checked && !ca.committedAt; });
+      if (!selected.length || !window.confirm(staff.name + "さんの選択した" + selected.length + " CAをチェック済みにしますか？")) { return; }
+      beginStaffCheckSave(staff);
+      WorkloadShare.checkCAs(staff, selected, function (error, snapshot, result) {
+        finishStaffCheckSave(staff, error, snapshot, result);
       });
     }
     function requestSupportWanted(caId) {
@@ -1856,7 +1933,7 @@
             refreshStaffCommit(staff); refreshStaffPin();
           }
           showBatchResult(result);
-        }
+        } else if (action.kind === "checkBatch") { showCheckResult(result); }
       },
       applyCapturedTime: applyCapturedTime,
       capturedTimeKey: capturedTimeKey,
@@ -1865,7 +1942,9 @@
       selectCommitCA: selectCommitCA,
       commitSelectedCAs: commitSelectedCAs,
       cancelCommit: cancelCommit,
-      requestCACheck: requestCACheck,
+      toggleStaffCheckReview: toggleStaffCheckReview,
+      selectCheckCA: selectCheckCA,
+      checkSelectedCAs: checkSelectedCAs,
       requestSupportWanted: requestSupportWanted,
       showCALinkStatus: showCALinkStatus,
       toggleStaff: toggleStaff,

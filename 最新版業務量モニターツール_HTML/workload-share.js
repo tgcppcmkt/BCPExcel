@@ -182,6 +182,9 @@ var WorkloadShare = (function () {
         }
         record.commits.push({ organization: trim(ca.organization), caName: trim(ca.caName), committedAt: stamp });
     }
+    function isBatch(kind) { return kind === "commitBatch" || kind === "checkBatch"; }
+    function batchLabel(kind) { return kind === "checkBatch" ? "一括CAチェック" : "一括コミット"; }
+    function batchReviewOrganization(kind) { return kind === "checkBatch" ? "@WorkloadStaffCheckNotice" : "@WorkloadStaffCommitNotice"; }
     function makeRecord(state, action, id, now) {
         var record = { id: id, supports: [], commits: [] }, key = keyOf(action.organization, action.caName), list = active(state, key), i, row, name = trim(action.supportName), stamp = timeText(now);
         validateIdentity(action);
@@ -220,19 +223,29 @@ var WorkloadShare = (function () {
             if (committed(state, key)) { return record; }
             if (now.getHours() < 17) { throw new Error("コミットは17:00以降に行えます。"); }
             appendCommit(record, action, list, stamp);
-        } else if (action.kind === "commitBatch") {
-            if (now.getHours() < 17) { throw new Error("コミットは17:00以降に行えます。"); }
+        } else if (isBatch(action.kind)) {
+            var checking = action.kind === "checkBatch";
+            if (checking) {
+                if (state.mode !== "weekday") { throw new Error("一括CAチェックは平日モードで行えます。"); }
+                record.caChecks = [];
+            } else if (now.getHours() < 17) { throw new Error("コミットは17:00以降に行えます。"); }
             row = supportRequested(state, key);
-            if (action.organization !== "@WorkloadStaffCommitNotice" || !row || row.id !== action.requestId) {
-                throw new Error("担当者のコミット確認状況が変わりました。最新の状態を確認してください。");
+            if (action.organization !== batchReviewOrganization(action.kind) || !row || row.id !== action.requestId) {
+                throw new Error("担当者の" + (checking ? "CAチェック" : "コミット") + "確認状況が変わりました。最新の状態を確認してください。");
             }
-            if (!Array.isArray(action.cas) || !action.cas.length) { throw new Error("コミットするCAが選択されていません。"); }
+            if (!Array.isArray(action.cas) || !action.cas.length) { throw new Error((checking ? "チェック" : "コミット") + "するCAが選択されていません。"); }
             var selected = new Set();
             for (var ca of action.cas) {
                 validateIdentity(ca);
                 var caKey = keyOf(ca.organization, ca.caName);
-                if (selected.has(caKey)) { throw new Error("一括コミットの対象CAが重複しています。"); }
+                if (selected.has(caKey)) { throw new Error(batchLabel(action.kind) + "の対象CAが重複しています。"); }
                 selected.add(caKey);
+                if (checking) {
+                    if (checked(state, caKey)) { continue; }
+                    if (committed(state, caKey)) { throw new Error("このCAはコミット済みです。先にコミットを取り消してください。"); }
+                    record.caChecks.push({ id: id, organization: trim(ca.organization), caName: trim(ca.caName), checkedAt: stamp });
+                    continue;
+                }
                 if (committed(state, caKey)) { continue; }
                 if (state.mode !== "weekend" && !checked(state, caKey)) { throw new Error("CAチェック未の対象があるため、一括コミットできません。"); }
                 appendCommit(record, ca, active(state, caKey), stamp);
@@ -267,7 +280,7 @@ var WorkloadShare = (function () {
     var root = null, listener = null, running = false, timer = null, activeDrain = null, connecting = false, lastState = null, lastSignature = "", lastError = "", displayMode = "weekday";
     var contexts = new Map(), callbacks = new Map(), rootHandles = new Map();
     var pendingPrefix = "workload-html.pending.v1.", dataDirectory = "WORKLOAD_HTML_DATA";
-    var kinds = ["check", "supportRequest", "staffSupportRequest", "commit", "commitBatch", "cancelCommit", "add", "finish"];
+    var kinds = ["check", "checkBatch", "supportRequest", "staffSupportRequest", "commit", "commitBatch", "cancelCommit", "add", "finish"];
     function clone(value) { return JSON.parse(JSON.stringify(value)); }
     function failure(message, terminal) { var error = new Error(message); error.terminal = !!terminal; return error; }
     function retryingError(error) {
@@ -424,12 +437,15 @@ var WorkloadShare = (function () {
             var row = ordered[i];
             try {
                 var record = makeRecord(ctx.state, row.action, row.id, new Date(row.stamp));
-                if (row.action.kind === "commitBatch") {
+                if (isBatch(row.action.kind)) {
                     // 全件の適用が成功してから公開し、処理件数も同じ履歴順で確定する。
                     var nextState = clone(ctx.state);
                     apply(nextState, record);
                     ctx.state = nextState;
-                    ctx.events.get("op-" + row.id + ".json").batchResult = { committed: record.commits.length, skipped: row.action.cas.length - record.commits.length };
+                    var appliedCount = row.action.kind === "checkBatch" ? (record.caChecks || []).length : record.commits.length;
+                    var result = row.action.kind === "checkBatch" ? { checked: appliedCount } : { committed: appliedCount };
+                    result.skipped = row.action.cas.length - appliedCount;
+                    ctx.events.get("op-" + row.id + ".json").batchResult = result;
                 } else { apply(ctx.state, record); }
             }
             catch (error) {
@@ -470,8 +486,8 @@ var WorkloadShare = (function () {
         if (job.mode === "weekend") { storage = await storage.getDirectoryHandle("weekend", { create: true }); }
         var folder = await storage.getDirectoryHandle(job.date, { create: true });
         var name = "op-" + job.id + ".json", text = JSON.stringify(event, null, 2) + "\n";
-        if (job.action.kind === "commitBatch" && new Blob([text]).size > 2 * 1024 * 1024) {
-            throw failure("一括コミットの保存容量を超えています。選択するCAを減らしてください。", true);
+        if (isBatch(job.action.kind) && new Blob([text]).size > 2 * 1024 * 1024) {
+            throw failure(batchLabel(job.action.kind) + "の保存容量を超えています。選択するCAを減らしてください。", true);
         }
         var handle = await optionalFile(folder, name);
         if (handle) {
@@ -552,8 +568,8 @@ var WorkloadShare = (function () {
                 try { today = await refreshDay(dayKey(new Date())); }
                 catch (readError) { if (!error || error.retrying) { error = readError; } today = { snapshot: lastState, signature: lastSignature, rejected: [] }; }
                 var result = batchResult(ctx, job, error);
-                if (!error && job.action.kind === "commitBatch" && !result) {
-                    error = failure("同時操作により一括コミットを反映できませんでした。最新の状態を確認してください。", true);
+                if (!error && isBatch(job.action.kind) && !result) {
+                    error = failure("同時操作により" + batchLabel(job.action.kind) + "を反映できませんでした。最新の状態を確認してください。", true);
                 }
                 if (entry && error && error.retrying) { entry.callback = null; }
                 else { callbacks.delete(job.id); }
@@ -583,7 +599,7 @@ var WorkloadShare = (function () {
         await drain();
     }
     function batchResult(ctx, job, error) {
-        if (error || job.action.kind !== "commitBatch" || !ctx || !own(ctx.state.ids, "@" + job.id)) { return; }
+        if (error || !isBatch(job.action.kind) || !ctx || !own(ctx.state.ids, "@" + job.id)) { return; }
         var saved = ctx.events.get("op-" + job.id + ".json");
         return saved && saved.batchResult;
     }
@@ -599,6 +615,20 @@ var WorkloadShare = (function () {
             rootKey: root.key, rootName: root.handle.name };
         try { keepJob(job); } catch (error) { callback(error, lastState); return; }
         callbacks.set(job.id, { job: job, callback: callback }); status(null); drain();
+    }
+    function requestBatch(kind, staff, cas, callback) {
+        if (!staff || !Array.isArray(staff.cas) || !Array.isArray(cas)) {
+            callback(failure(batchLabel(kind) + "の担当者または対象CAが不正です。", true), lastState); return;
+        }
+        var members = new Set(staff.cas.map(function (ca) { return ca && keyOf(ca.organization, ca.name); })), rows = [];
+        for (var ca of cas) {
+            if (!ca || !members.has(keyOf(ca.organization, ca.name))) {
+                callback(failure("選択したCAがこの担当者の担当CAと一致しません。", true), lastState); return;
+            }
+            rows.push({ organization: ca.organization, caName: ca.name });
+        }
+        var requestId = kind === "checkBatch" ? staff.checkReviewId : staff.commitReviewId;
+        request({ kind: kind, organization: batchReviewOrganization(kind), caName: staff.id, requestId: requestId, cas: rows }, callback);
     }
     function start(callback, mode) {
         stop(); displayMode = mode === "weekend" ? "weekend" : "weekday"; listener = callback; running = true; lastSignature = "";
@@ -653,6 +683,7 @@ var WorkloadShare = (function () {
         snapshot: function () { return lastState ? clone(lastState) : modeState(dayKey(new Date()), displayMode); },
         historyText: function () { return encode(lastState || modeState(dayKey(new Date()), displayMode)); },
         checkCA: function (ca, callback) { request({ kind: "check", organization: ca.organization, caName: ca.name }, callback); },
+        checkCAs: function (staff, cas, callback) { requestBatch("checkBatch", staff, cas, callback); },
         setSupportRequest: function (ca, requested, callback) { request({ kind: "supportRequest", organization: ca.organization, caName: ca.name, requested: requested, requestId: ca.supportRequestId || "" }, callback); },
         staffSupportKey: staffSupportKey,
         setStaffSupportRequest: function (staff, requested, callback) {
@@ -664,19 +695,7 @@ var WorkloadShare = (function () {
         addSupport: function (ca, name, callback) { request({ kind: "add", organization: ca.organization, caName: ca.name, supportName: name }, callback); },
         finishSupport: function (ca, entryId, callback) { request({ kind: "finish", organization: ca.organization, caName: ca.name, entryId: entryId }, callback); },
         commitCA: function (ca, callback) { request({ kind: "commit", organization: ca.organization, caName: ca.name }, callback); },
-        commitCAs: function (staff, cas, callback) {
-            if (!staff || !Array.isArray(staff.cas) || !Array.isArray(cas)) {
-                callback(failure("一括コミットの担当者または対象CAが不正です。", true), lastState); return;
-            }
-            var members = new Set(staff.cas.map(function (ca) { return ca && keyOf(ca.organization, ca.name); })), rows = [];
-            for (var ca of cas) {
-                if (!ca || !members.has(keyOf(ca.organization, ca.name))) {
-                    callback(failure("選択したCAがこの担当者の担当CAと一致しません。", true), lastState); return;
-                }
-                rows.push({ organization: ca.organization, caName: ca.name });
-            }
-            request({ kind: "commitBatch", organization: "@WorkloadStaffCommitNotice", caName: staff.id, requestId: staff.commitReviewId, cas: rows }, callback);
-        },
+        commitCAs: function (staff, cas, callback) { requestBatch("commitBatch", staff, cas, callback); },
         cancelCommitCA: function (ca, revision, callback) { request({ kind: "cancelCommit", organization: ca.organization, caName: ca.name, committedAt: ca.committedAt, revision: revision }, callback); },
         keyOf: keyOf, dayKey: dayKey, activeForCA: active, committedForCA: committed, checkedForCA: checked,
         parseDay: parse, headerForDay: function (day) { return encode(empty(day)); }, parseLegacyDay: parseLegacy
