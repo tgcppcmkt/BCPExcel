@@ -562,7 +562,7 @@ function updateDueDateMode(no){
     if(!input){ return; }
 
     var mode=getDueDateMode(no);
-    var placeholder="mm/dd hhmmで入力";
+    var placeholder="CALIBからコピペ";
     if(mode==="必須"){ placeholder="必須：mm/dd hhmm"; }
     if(mode==="不要"){ placeholder="入力不要"; }
 
