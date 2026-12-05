@@ -200,6 +200,7 @@
     .ca-commit-action input { vertical-align: middle; accent-color: #285e9f; }
     .staff-commit-control { display: none; }
     .commit-visible .staff-commit-control, .staff-commit-control.staff-check-control { display: block; }
+    .commit-visible .staff-commit-control:not(:empty) + .staff-check-control { display: none; }
     .ca-check-selection { white-space: nowrap; }
     .ca-table tr.committed .ca-check-selection { display: none; }
     .ca-check-selection input { vertical-align: middle; accent-color: #285e9f; }
@@ -1337,8 +1338,8 @@
         html.push('<tr class="' + staffRowClass(staff, opened) + '" id="staff-row-' + staff.id + '">');
         html.push('<td class="rank-cell"><span class="rank-number' + (i < 3 ? ' leading' : '') + '">' + (i + 1) + '</span></td>');
         html.push('<td class="staff-cell"><button type="button" class="staff-name" id="staff-button-' + staff.id + '" aria-expanded="' + (opened ? 'true' : 'false') + '" aria-controls="detail-' + staff.id + '" title="担当CAごとの内訳を' + (opened ? '閉じる' : '開く') + '" onclick="WorkloadUI.toggleStaff(\'' + staff.id + '\')"><span class="staff-name-label" title="' + esc(staff.name) + '">' + esc(staff.name) + '</span><span class="staff-ca-meta"><span class="ca-count">' + staff.cas.length + ' CA</span></span><span class="expand-indicator" aria-hidden="true">' + (opened ? '−' : '＋') + '</span></button>');
-        if (displayMode === "weekday") { html.push('<span class="staff-commit-control staff-check-control" id="staff-check-action-' + staff.id + '">' + staffCheckHTML(staff) + '</span>'); }
         if (staff.cas.length) { html.push('<span class="staff-commit-control" id="staff-commit-control-' + staff.id + '">' + staffCommitButtonHTML(staff) + '</span>'); }
+        if (displayMode === "weekday") { html.push('<span class="staff-commit-control staff-check-control" id="staff-check-action-' + staff.id + '">' + staffCheckHTML(staff) + '</span>'); }
         html.push('</td>');
         if (displayMode === "weekday") { html.push('<td class="team-cell"><button type="button" class="team-badge' + (selectedTeam === teamNameOf(staff) ? ' active' : '') + '" id="team-button-' + staff.id + '" aria-label="' + esc(teamNameOf(staff)) + 'のランキングを表示" aria-pressed="' + (selectedTeam === teamNameOf(staff) ? 'true' : 'false') + '" title="' + esc(teamNameOf(staff)) + 'のランキングを表示' + (excludedReason(staff) ? ' ／ 件数・対応余力の対象から除外：' + esc(excludedReason(staff)) : '') + '" onclick="WorkloadUI.filterByTeam(\'' + staff.id + '\')">' + esc(teamNameOf(staff)) + '</button></td>'); }
         html.push('<td class="staff-unsorted"><span class="metric-value unsorted">' + format(t.unsorted) + '</span></td>');
