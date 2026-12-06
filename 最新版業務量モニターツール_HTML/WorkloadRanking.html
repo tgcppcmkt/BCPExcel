@@ -162,6 +162,8 @@
     .ca-table tr:last-child td { border-bottom: 0; }
     .ca-table td.ca-name-cell { text-align: left; padding-left: 17px; font-weight: 700; color: #3c4e69; }
     .ca-name-label { display: inline-block; width: 112px; min-width: 80px; max-width: 112px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; cursor: copy; }
+    .ca-name-label.ca-name-copied { background-color: #ffe16a; border-radius: 3px; }
+    .ca-table .ca-name-cell .ca-name-label.ca-name-copied, .ca-name-label.ca-name-copied .ca-suffix { color: #302400; }
     .ca-links { display: inline-block; margin-left: 18px; vertical-align: middle; white-space: nowrap; }
     .ca-link-button { height: 28px; margin-right: 10px; border: 1px solid #a69abd; background: #e7e1f1; border-radius: 5px; color: #5f4a93; padding: 3px 10px; font-family: "Segoe UI", Meiryo, sans-serif; font-size: 11px; line-height: 20px; }
     .ca-link-button.canvas-button { margin-right: 0; }
@@ -519,6 +521,7 @@
     var dataVersion = 0, tableDataVersion = -1, detailSearchText = "";
     var searchTimer = null, detailTimer = null, detailQueue = [], detailNeedsSize = false;
     var pinnedStaffRow = null, pinnedStaffDetail = null, pinnedStaffHTML = "";
+    var caCopyTimers = new WeakMap();
     var teamCheckHTML = "";
     var excludedAssignmentTypes = ["担当なし", "札幌担当", "新潟担当", "首都圏担当"];
 
@@ -1145,6 +1148,17 @@
       try { await navigator.clipboard.writeText(ca.name); }
       catch (error) { toast("CA名をコピーできませんでした。", true); return; }
       toast("CA名をコピーしました。");
+      var row = findCA(caId) === ca && byId("ca-row-" + caId);
+      var label = row && row.querySelector(".ca-name-label");
+      if (!label) { return; }
+      var selection = window.getSelection();
+      if (selection && label.contains(selection.anchorNode) && label.contains(selection.focusNode)) { selection.removeAllRanges(); }
+      window.clearTimeout(caCopyTimers.get(label));
+      label.classList.add("ca-name-copied");
+      caCopyTimers.set(label, window.setTimeout(function () {
+        label.classList.remove("ca-name-copied");
+        caCopyTimers.delete(label);
+      }, 650));
     }
     function copyCardSelection(event) {
       var selection = window.getSelection(), target = document.activeElement;
