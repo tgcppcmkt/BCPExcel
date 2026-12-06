@@ -138,6 +138,7 @@
     .staff-name { position: relative; padding: 4px 28px 4px 0; display: block; width: 100%; text-align: left; color: #33445d; background: transparent; border: 0; border-radius: 4px; font-size: 15px; font-weight: 700; line-height: 26px; }
     .staff-name:hover { color: #4d568d; }
     .staff-name-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+    .staff-name-label, .detail-staff-name { -webkit-user-select: none; user-select: none; }
     .ca-count { margin-left: 0; color: #586780; font-size: 10px; font-weight: 600; }
     .staff-ca-meta { display: block; white-space: nowrap; vertical-align: middle; font-size: 10px; line-height: 16px; }
     .expand-indicator { position: absolute; right: 1px; top: 6px; width: 21px; height: 21px; border-radius: 5px; background: #dce3ed; color: #536179; text-align: center; line-height: 20px; font-size: 15px; font-weight: 600; }
@@ -160,7 +161,7 @@
     .ca-table td { padding: 9px 17px; border-bottom: 1px solid #eef0f6; height: 51px; text-align: right; color: #40516d; font-size: 13px; }
     .ca-table tr:last-child td { border-bottom: 0; }
     .ca-table td.ca-name-cell { text-align: left; padding-left: 17px; font-weight: 700; color: #3c4e69; }
-    .ca-name-label { display: inline-block; width: 112px; min-width: 80px; max-width: 112px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
+    .ca-name-label { display: inline-block; width: 112px; min-width: 80px; max-width: 112px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; cursor: copy; }
     .ca-links { display: inline-block; margin-left: 18px; vertical-align: middle; white-space: nowrap; }
     .ca-link-button { height: 28px; margin-right: 10px; border: 1px solid #a69abd; background: #e7e1f1; border-radius: 5px; color: #5f4a93; padding: 3px 10px; font-family: "Segoe UI", Meiryo, sans-serif; font-size: 11px; line-height: 20px; }
     .ca-link-button.canvas-button { margin-right: 0; }
@@ -1138,6 +1139,27 @@
       try { WorkloadImport.openLink(url); }
       catch (e) { toast(systemName + "を開けません：" + (e.message || e.description || String(e)), true); }
     }
+    async function copyCAName(caId) {
+      var ca = findCA(caId);
+      if (!ca) { return; }
+      try { await navigator.clipboard.writeText(ca.name); }
+      catch (error) { toast("CA名をコピーできませんでした。", true); return; }
+      toast("CA名をコピーしました。");
+    }
+    function copyCardSelection(event) {
+      var selection = window.getSelection(), target = document.activeElement;
+      if (!event.clipboardData || !selection || !selection.rangeCount || selection.isCollapsed ||
+          target && target.matches("input, textarea")) { return; }
+      var range = selection.getRangeAt(0), ancestor = range.commonAncestorContainer;
+      var element = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement;
+      var cell = element && element.closest("td");
+      if (cell && !cell.matches(".staff-cell, .detail-cell")) { return; }
+      var rows = document.querySelectorAll("#rankingBody .staff-row, #rankingBody .detail-row, #pinnedStaffBody .staff-row");
+      if (!Array.from(rows).some(function (row) { return range.intersectsNode(row); })) { return; }
+      // 書式付きコピーには、選択不可の氏名も周辺の属性から入ることがある。
+      event.clipboardData.setData("text/plain", selection.toString());
+      event.preventDefault();
+    }
 
     function showImportError(message) {
       window.alert(message);
@@ -1178,7 +1200,7 @@
       disabled = ca.committedAt ? ' disabled="disabled"' : "";
       unsorted = ca.committedAt ? 0 : ca.unsorted; unread = ca.committedAt ? 0 : ca.unread; flag = ca.committedAt ? 0 : ca.flag;
       nameClass = searchText && normalized(ca.name).indexOf(searchText) !== -1 ? " name-match" : "";
-      html.push('<tr id="ca-row-' + ca.id + '" class="' + (ca.committedAt ? 'committed' : caCheckSatisfied(ca) ? '' : 'ca-unchecked') + '"><td class="ca-name-cell' + nameClass + '"><span class="ca-name-label" title="' + esc(ca.name) + ' CA">' + esc(ca.name) + '<span class="ca-suffix">CA</span></span>');
+      html.push('<tr id="ca-row-' + ca.id + '" class="' + (ca.committedAt ? 'committed' : caCheckSatisfied(ca) ? '' : 'ca-unchecked') + '"><td class="ca-name-cell' + nameClass + '"><span class="ca-name-label" title="' + esc(ca.name) + ' CA（ダブルクリックでコピー）" ondblclick="WorkloadUI.copyCAName(\'' + ca.id + '\')">' + esc(ca.name) + '<span class="ca-suffix">CA</span></span>');
       html.push('<span class="ca-links"><button type="button" class="ca-link-button calib-button"' + disabled + ' title="' + esc(ca.calibUrl || 'CALIB（リンク未設定）') + '" aria-label="' + esc(ca.name) + ' CAのCALIB" onclick="WorkloadUI.showCALinkStatus(\'' + ca.id + '\',\'CALIB\')">CALIB</button><button type="button" class="ca-link-button canvas-button"' + disabled + ' title="' + esc(ca.canvasUrl || 'Canvas（リンク未設定）') + '" aria-label="' + esc(ca.name) + ' CAのCanvas" onclick="WorkloadUI.showCALinkStatus(\'' + ca.id + '\',\'Canvas\')">Canvas</button><span class="ca-link-message" id="ca-link-message-' + ca.id + '" role="status" aria-live="polite"></span></span>');
       if (ca.organization) { html.push('<span class="ca-organization" title="組織：' + esc(ca.organization) + '">' + esc(ca.organization) + '</span>'); }
       html.push('</td>');
@@ -1222,7 +1244,7 @@
     function detailHTML(staff, deferred) {
       var html = [], i, cas;
       html.push('<tr class="detail-row" id="detail-' + staff.id + '"><td class="detail-cell" colspan="' + (displayMode === "weekend" ? 6 : 10) + '">');
-      html.push('<div class="detail-header"><strong>' + esc(staff.name) + ' さんの担当CA</strong><span class="detail-note">サポートはCAごとに最大3名</span></div>');
+      html.push('<div class="detail-header"><strong><span class="detail-staff-name">' + esc(staff.name) + '</span> さんの担当CA</strong><span class="detail-note">サポートはCAごとに最大3名</span></div>');
       html.push('<table class="ca-table" aria-label="' + esc(staff.name) + 'さんの担当CA別内訳">');
       html.push(displayMode === "weekend" ? '<colgroup><col style="width:23%" /><col style="width:10%" /><col style="width:9%" /><col style="width:14%" /><col style="width:9%" /><col style="width:35%" /></colgroup>' : '<colgroup><col style="width:24%" /><col style="width:9%" /><col style="width:7%" /><col style="width:9%" /><col style="width:7%" /><col style="width:9%" /><col style="width:35%" /></colgroup>');
       html.push('<tbody id="ca-body-' + staff.id + '">');
@@ -1898,6 +1920,7 @@
       renderCapacity();
       renderTable();
       document.onkeydown = globalKey;
+      document.addEventListener("copy", copyCardSelection);
       byId("rankingScroll").onscroll = positionStaffPin;
       window.onresize = resizeRanking;
       resizeRanking();
@@ -1948,6 +1971,7 @@
       checkSelectedCAs: checkSelectedCAs,
       requestSupportWanted: requestSupportWanted,
       showCALinkStatus: showCALinkStatus,
+      copyCAName: copyCAName,
       toggleStaff: toggleStaff,
       applySearch: applySearch,
       searchFocus: searchFocus,
