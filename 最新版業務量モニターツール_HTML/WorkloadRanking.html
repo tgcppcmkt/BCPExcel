@@ -1158,7 +1158,7 @@
       caCopyTimers.set(label, window.setTimeout(function () {
         label.classList.remove("ca-name-copied");
         caCopyTimers.delete(label);
-      }, 650));
+      }, 100));
     }
     function copyCardSelection(event) {
       var selection = window.getSelection(), target = document.activeElement;
