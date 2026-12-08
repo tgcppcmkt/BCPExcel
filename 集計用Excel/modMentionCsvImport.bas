@@ -8,6 +8,7 @@ Private Const CSV_COLUMNS As Long = 21
 Private Const MAX_REQUESTS As Long = 3
 Private Const CSV_QUOTE As String = """"
 Private Const IMPORT_ERROR As Long = vbObjectError + 1000
+Private Const REPARSE_POINT_ATTRIBUTE As Long = 1024
 Private Const IN_PROGRESS As String = "対応中"
 Private Const COMPLETED As String = "完了"
 Private Const IN_PROGRESS_PREFIX As String = IN_PROGRESS & "_"
@@ -59,6 +60,14 @@ Public Sub ImportMentionRequests()
     Application.ScreenUpdating = False
 
     Set summary = PrepareSheet(book, SUMMARY_SHEET, CSV_HEADERS & "|対応状況")
+    If Not summary.ProtectContents Then
+        With summary.Range("W1")
+            If IsEmpty(.Value2) And Not .MergeCells Then .Value2 = "対応者"
+        End With
+        With summary.Range("X1")
+            If IsEmpty(.Value2) And Not .MergeCells Then .Value2 = "備考"
+        End With
+    End If
     Set history = PrepareSheet(book, HISTORY_SHEET, "CSVファイル名|集計日")
     Set archiveDays = ReadHistory(history)
 
@@ -171,6 +180,114 @@ Failed:
     LogProblem logPath, "集計", failure
     GoTo CleanUp
 End Sub
+
+Public Sub SaveDailyLog()
+    Dim summary As Worksheet, snapshot As Workbook
+    Dim files As Object, folderName As Variant
+    Dim values As Variant, hasFormula As Variant
+    Dim logTime As Date, row As Long, column As Long
+    Dim folder As String, logPath As String, tempFolder As String, tempPath As String
+    Dim ownsTempFolder As Boolean, failure As String
+    Dim oldEvents As Boolean, oldCancelKey As XlEnableCancelKey
+    Dim restoreApplication As Boolean
+
+    On Error GoTo Failed
+    If Len(ThisWorkbook.Path) = 0 Then Err.Raise IMPORT_ERROR, , "集計用Excelを保存してください。"
+    Set summary = ThisWorkbook.Worksheets(SUMMARY_SHEET)
+    values = summary.Range("A1:X" & (NextRow(summary.Range("A:U")) - 1)).Value2
+    If Not AllRequestsDone(values) Then
+        MsgBox "対応中または未対応の案件があるため、ログ格納できません。", vbExclamation
+        Exit Sub
+    End If
+
+    logTime = Now
+    Set files = CreateObject("Scripting.FileSystemObject")
+    folder = files.BuildPath(ThisWorkbook.Path, INBOX_NAME)
+    If Not files.FolderExists(folder) Then Err.Raise IMPORT_ERROR, , "書き込み用フォルダが見つかりません。"
+    For Each folderName In Array("OLD", "ログ" & Format$(logTime, "yymmdd"))
+        If (files.GetFolder(folder).Attributes And REPARSE_POINT_ATTRIBUTE) <> 0 Then
+            Err.Raise IMPORT_ERROR, , "ログの保存先フォルダを確認してください。"
+        End If
+        folder = files.BuildPath(folder, CStr(folderName))
+        If Not files.FolderExists(folder) Then files.CreateFolder folder
+    Next folderName
+    If (files.GetFolder(folder).Attributes And REPARSE_POINT_ATTRIBUTE) <> 0 Then
+        Err.Raise IMPORT_ERROR, , "ログの保存先フォルダを確認してください。"
+    End If
+    logPath = files.BuildPath(folder, "集計_" & Format$(logTime, "yyyymmdd_hhnnss") & ".xlsx")
+    tempFolder = files.BuildPath(folder, files.GetTempName)
+    tempPath = files.BuildPath(tempFolder, "集計.xlsx")
+
+    oldEvents = Application.EnableEvents
+    oldCancelKey = Application.EnableCancelKey
+    restoreApplication = True
+    Application.EnableEvents = False
+    Application.EnableCancelKey = xlErrorHandler
+
+    ' 新しいブックへ値を渡し、元シートの数式・リンク・VBAを持ち込まない。
+    For row = 1 To UBound(values, 1)
+        For column = 1 To UBound(values, 2)
+            values(row, column) = StatusCellValue(values(row, column))
+        Next column
+    Next row
+    Set snapshot = Workbooks.Add(xlWBATWorksheet)
+    With snapshot.Worksheets(1)
+        .Name = SUMMARY_SHEET
+        With .Cells(1, 1).Resize(UBound(values, 1), UBound(values, 2))
+            .NumberFormat = "@"
+            .Value2 = values
+            hasFormula = .HasFormula
+        End With
+    End With
+    If IsNull(hasFormula) Or hasFormula = True Then
+        Err.Raise IMPORT_ERROR, , "ログのセルを値として保存できませんでした。"
+    End If
+
+    files.CreateFolder tempFolder
+    ownsTempFolder = True
+    snapshot.SaveAs Filename:=tempPath, FileFormat:=xlOpenXMLWorkbook, AddToMru:=False
+    If Not snapshot.Saved Then Err.Raise IMPORT_ERROR, , "ログの保存を確認できませんでした。"
+    snapshot.Close SaveChanges:=False
+    Set snapshot = Nothing
+    files.MoveFile tempPath, logPath
+
+CleanUp:
+    On Error Resume Next
+    If Not snapshot Is Nothing Then snapshot.Close SaveChanges:=False
+    If ownsTempFolder Then
+        If files.FileExists(tempPath) Then files.DeleteFile tempPath
+        RmDir tempFolder
+    End If
+    If restoreApplication Then
+        Application.EnableCancelKey = oldCancelKey
+        Application.EnableEvents = oldEvents
+    End If
+    If Len(failure) = 0 Then
+        MsgBox "ログを格納しました。" & vbCrLf & logPath, vbInformation
+    Else
+        MsgBox "ログ格納に失敗しました。" & vbCrLf & failure, vbExclamation
+    End If
+    Exit Sub
+
+Failed:
+    failure = Err.Description
+    Resume CleanUp
+End Sub
+
+Private Function AllRequestsDone(ByRef values As Variant) As Boolean
+    Dim row As Long, column As Long, status As Variant
+    For row = 2 To UBound(values, 1)
+        For column = 1 To CSV_COLUMNS
+            If Len(CStr(values(row, column))) > 0 Then
+                status = values(row, CSV_COLUMNS + 1)
+                If VarType(status) <> vbString Then Exit Function
+                If StrComp(CStr(status), "済", vbBinaryCompare) <> 0 Then Exit Function
+                Exit For
+            End If
+        Next column
+    Next row
+    AllRequestsDone = True
+End Function
 
 Private Function PrepareSheet(ByVal book As Workbook, ByVal sheetName As String, _
                               ByVal headerText As String) As Worksheet
