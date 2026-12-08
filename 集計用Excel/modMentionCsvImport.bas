@@ -182,28 +182,32 @@ Failed:
 End Sub
 
 Public Sub SaveDailyLog()
-    Dim summary As Worksheet, snapshot As Workbook
+    Dim summary As Worksheet, history As Worksheet, snapshot As Workbook
     Dim files As Object, folderName As Variant
     Dim values As Variant, hasFormula As Variant
-    Dim logTime As Date, row As Long, column As Long
+    Dim logTime As Date, lastSummaryRow As Long, row As Long, column As Long
     Dim folder As String, logPath As String, tempFolder As String, tempPath As String
-    Dim ownsTempFolder As Boolean, failure As String
+    Dim ownsTempFolder As Boolean, logPublished As Boolean, failure As String
     Dim oldEvents As Boolean, oldCancelKey As XlEnableCancelKey
     Dim restoreApplication As Boolean
 
     On Error GoTo Failed
     If Len(ThisWorkbook.Path) = 0 Then Err.Raise IMPORT_ERROR, , "集計用Excelを保存してください。"
+    If ThisWorkbook.ReadOnly Then Err.Raise IMPORT_ERROR, , "書き込み可能な状態で開いてください。"
     Set summary = ThisWorkbook.Worksheets(SUMMARY_SHEET)
-    values = summary.Range("A1:X" & (NextRow(summary.Range("A:U")) - 1)).Value2
+    lastSummaryRow = NextRow(summary.Range("A:X")) - 1
+    values = summary.Range("A1:X" & lastSummaryRow).Value2
     If Not AllRequestsDone(values) Then
         MsgBox "対応中または未対応の案件があるため、ログ格納できません。", vbExclamation
         Exit Sub
     End If
 
+    Set history = ThisWorkbook.Worksheets(HISTORY_SHEET)
     logTime = Now
     Set files = CreateObject("Scripting.FileSystemObject")
     folder = files.BuildPath(ThisWorkbook.Path, INBOX_NAME)
     If Not files.FolderExists(folder) Then Err.Raise IMPORT_ERROR, , "書き込み用フォルダが見つかりません。"
+    EnsureHistoryCanBeCleared files, folder, history
     For Each folderName In Array("OLD", "ログ" & Format$(logTime, "yymmdd"))
         If (files.GetFolder(folder).Attributes And REPARSE_POINT_ATTRIBUTE) <> 0 Then
             Err.Raise IMPORT_ERROR, , "ログの保存先フォルダを確認してください。"
@@ -250,6 +254,8 @@ Public Sub SaveDailyLog()
     snapshot.Close SaveChanges:=False
     Set snapshot = Nothing
     files.MoveFile tempPath, logPath
+    logPublished = True
+    ClearDailyRows summary, history, lastSummaryRow
 
 CleanUp:
     On Error Resume Next
@@ -263,7 +269,10 @@ CleanUp:
         Application.EnableEvents = oldEvents
     End If
     If Len(failure) = 0 Then
-        MsgBox "ログを格納しました。" & vbCrLf & logPath, vbInformation
+        MsgBox "ログを格納し、集計と取込履歴をクリアしました。" & vbCrLf & logPath, vbInformation
+    ElseIf logPublished Then
+        MsgBox "ログは格納しましたが、クリアを保存できませんでした。" & _
+               vbCrLf & failure & vbCrLf & logPath, vbExclamation
     Else
         MsgBox "ログ格納に失敗しました。" & vbCrLf & failure, vbExclamation
     End If
@@ -273,6 +282,78 @@ Failed:
     failure = Err.Description
     Resume CleanUp
 End Sub
+
+Private Sub EnsureHistoryCanBeCleared(ByVal files As Object, ByVal inbox As String, ByVal history As Worksheet)
+    Dim imported As Object, candidate As Object
+    Set imported = ReadHistory(history)
+    If imported.Count = 0 Then Exit Sub
+    For Each candidate In files.GetFolder(inbox).Files
+        If StrComp(files.GetExtensionName(candidate.Name), "csv", vbTextCompare) = 0 Then
+            If imported.Exists(CStr(candidate.Name)) Then
+                Err.Raise IMPORT_ERROR, , "書き込み用に取込済みCSVが残っています。" & _
+                    vbCrLf & "CSVの移動を完了してから、再度実行してください。" & vbCrLf & candidate.Name
+            End If
+        End If
+    Next candidate
+End Sub
+
+Private Sub ClearDailyRows(ByVal summary As Worksheet, ByVal history As Worksheet, ByVal lastSummaryRow As Long)
+    Dim targets(1 To 2) As Range, previous(1 To 2) As Variant
+    Dim clearing(1 To 2) As Boolean
+    Dim lastHistoryRow As Long, index As Long, failure As String
+
+    On Error GoTo Failed
+    If lastSummaryRow >= 2 Then Set targets(1) = summary.Range("A2:X" & lastSummaryRow)
+    lastHistoryRow = NextRow(history.Range("A:B")) - 1
+    If lastHistoryRow >= 2 Then Set targets(2) = history.Range("A2:B" & lastHistoryRow)
+    If targets(1) Is Nothing And targets(2) Is Nothing Then Exit Sub
+
+    For index = 1 To 2
+        If Not targets(index) Is Nothing Then previous(index) = CaptureDailyContents(targets(index))
+    Next index
+    For index = 1 To 2
+        If Not targets(index) Is Nothing Then
+            clearing(index) = True
+            targets(index).ClearContents
+        End If
+    Next index
+    ThisWorkbook.Save
+    If Not ThisWorkbook.Saved Then Err.Raise IMPORT_ERROR, , "集計用Excelの上書き保存を確認できませんでした。"
+    Exit Sub
+
+Failed:
+    failure = Err.Description
+    On Error Resume Next
+    For index = 1 To 2
+        If clearing(index) Then
+            Err.Clear
+            targets(index).Formula = previous(index)
+            If Err.Number <> 0 Then
+                failure = failure & vbCrLf & "クリア前の内容を戻せなかった範囲があります。"
+            End If
+        End If
+    Next index
+    On Error GoTo 0
+    Err.Raise IMPORT_ERROR, , failure
+End Sub
+
+Private Function CaptureDailyContents(ByVal target As Range) As Variant
+    Dim previous As Variant, hasFormula As Variant, cell As Range
+    Dim row As Long, column As Long
+    previous = target.Value2
+    For row = 1 To UBound(previous, 1)
+        For column = 1 To UBound(previous, 2)
+            previous(row, column) = StatusCellValue(previous(row, column))
+        Next column
+    Next row
+    hasFormula = target.HasFormula
+    If IsNull(hasFormula) Or hasFormula = True Then
+        For Each cell In target.SpecialCells(xlCellTypeFormulas).Cells
+            previous(cell.Row - target.Row + 1, cell.Column - target.Column + 1) = cell.Formula
+        Next cell
+    End If
+    CaptureDailyContents = previous
+End Function
 
 Private Function AllRequestsDone(ByRef values As Variant) As Boolean
     Dim row As Long, column As Long, status As Variant
