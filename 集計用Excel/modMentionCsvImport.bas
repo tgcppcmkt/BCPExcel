@@ -187,7 +187,8 @@ Public Sub SaveDailyLog()
     Dim values As Variant, hasFormula As Variant
     Dim logTime As Date, lastSummaryRow As Long, row As Long, column As Long
     Dim folder As String, logPath As String, tempFolder As String, tempPath As String
-    Dim ownsTempFolder As Boolean, logPublished As Boolean, failure As String
+    Dim ownsTempFolder As Boolean, logPublished As Boolean, resetSaved As Boolean
+    Dim failure As String
     Dim oldEvents As Boolean, oldCancelKey As XlEnableCancelKey
     Dim restoreApplication As Boolean
 
@@ -256,6 +257,7 @@ Public Sub SaveDailyLog()
     files.MoveFile tempPath, logPath
     logPublished = True
     ClearDailyRows summary, history, lastSummaryRow
+    resetSaved = True
 
 CleanUp:
     On Error Resume Next
@@ -268,8 +270,10 @@ CleanUp:
         Application.EnableCancelKey = oldCancelKey
         Application.EnableEvents = oldEvents
     End If
-    If Len(failure) = 0 Then
-        MsgBox "ログを格納し、集計と取込履歴をクリアしました。" & vbCrLf & logPath, vbInformation
+    If resetSaved Then
+        On Error GoTo CloseFailed
+        If Not ThisWorkbook.Saved Then Err.Raise IMPORT_ERROR, , "未保存の変更があります。"
+        ThisWorkbook.Close
     ElseIf logPublished Then
         MsgBox "ログは格納しましたが、クリアを保存できませんでした。" & _
                vbCrLf & failure & vbCrLf & logPath, vbExclamation
@@ -281,6 +285,10 @@ CleanUp:
 Failed:
     failure = Err.Description
     Resume CleanUp
+
+CloseFailed:
+    MsgBox "ログとクリア結果は保存しましたが、集計用Excelを閉じられませんでした。" & _
+           vbCrLf & Err.Description & vbCrLf & logPath, vbExclamation
 End Sub
 
 Private Sub EnsureHistoryCanBeCleared(ByVal files As Object, ByVal inbox As String, ByVal history As Worksheet)
@@ -306,7 +314,6 @@ Private Sub ClearDailyRows(ByVal summary As Worksheet, ByVal history As Workshee
     If lastSummaryRow >= 2 Then Set targets(1) = summary.Range("A2:X" & lastSummaryRow)
     lastHistoryRow = NextRow(history.Range("A:B")) - 1
     If lastHistoryRow >= 2 Then Set targets(2) = history.Range("A2:B" & lastHistoryRow)
-    If targets(1) Is Nothing And targets(2) Is Nothing Then Exit Sub
 
     For index = 1 To 2
         If Not targets(index) Is Nothing Then previous(index) = CaptureDailyContents(targets(index))
@@ -317,6 +324,9 @@ Private Sub ClearDailyRows(ByVal summary As Worksheet, ByVal history As Workshee
             targets(index).ClearContents
         End If
     Next index
+    Application.Goto Reference:=summary.Range("A1"), Scroll:=True
+    ' データ行が空でも、選択したシートとセルを保存する。
+    ThisWorkbook.Saved = False
     ThisWorkbook.Save
     If Not ThisWorkbook.Saved Then Err.Raise IMPORT_ERROR, , "集計用Excelの上書き保存を確認できませんでした。"
     Exit Sub
