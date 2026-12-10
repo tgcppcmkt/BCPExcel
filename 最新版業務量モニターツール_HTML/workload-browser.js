@@ -1,16 +1,22 @@
 /* Browser edition: selected files only; no external libraries or remote requests. */
 var WorkloadBrowserStore = (function () {
     var opening = null;
+    function forget(connection) {
+        if (opening === connection) { opening = null; }
+    }
     function open() {
         if (!opening) {
-            opening = new Promise(function (resolve, reject) {
+            var connection = new Promise(function (resolve, reject) {
                 if (!window.indexedDB) { reject(new Error("ブラウザに保存先を記憶できません。保存設定を確認してください。")); return; }
                 var request = window.indexedDB.open("WorkloadRankingHTML", 1), blocked = false;
                 request.onupgradeneeded = function () { request.result.createObjectStore("handles"); };
                 request.onsuccess = function () {
                     // onblocked で失敗を返したリクエストが後から接続を開くことがある。
-                    if (blocked) { request.result.close(); return; }
-                    resolve(request.result);
+                    var db = request.result;
+                    if (blocked) { db.close(); return; }
+                    db.onclose = function () { forget(connection); };
+                    db.onversionchange = function () { forget(connection); db.close(); };
+                    resolve(db);
                 };
                 request.onerror = function () { reject(request.error); };
                 request.onblocked = function () {
@@ -18,16 +24,25 @@ var WorkloadBrowserStore = (function () {
                     reject(new Error("保存設定の更新が止まっています。他の業務量モニターを閉じて再度開いてください。"));
                 };
             }).catch(function (error) {
-                opening = null;
+                forget(connection);
                 throw error;
             });
+            opening = connection;
         }
         return opening;
     }
-    async function access(key, value, writing) {
-        var db = await open();
+    async function access(key, value, writing, retried) {
+        var connection = open(), db = await connection, tx;
+        try { tx = db.transaction("handles", writing ? "readwrite" : "readonly"); }
+        catch (error) {
+            // 閉じかけた接続ではトランザクションが始まっていないため、開き直して一度だけ試す。
+            if (error.name !== "InvalidStateError") { throw error; }
+            forget(connection);
+            if (retried) { throw error; }
+            return access(key, value, writing, true);
+        }
         return new Promise(function (resolve, reject) {
-            var tx = db.transaction("handles", writing ? "readwrite" : "readonly"), store = tx.objectStore("handles");
+            var store = tx.objectStore("handles");
             var request = writing ? store.put(value, key) : store.get(key);
             tx.oncomplete = function () { resolve(writing ? value : request.result); };
             tx.onerror = tx.onabort = function () { reject(tx.error || request.error || new Error("ブラウザの保存設定を記憶できません。")); };

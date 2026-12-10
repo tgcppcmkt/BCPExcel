@@ -380,6 +380,10 @@ var WorkloadShare = (function () {
         }
         validateIdentity(event.action);
     }
+    async function eventFingerprint(bytes) {
+        var digest = await window.crypto.subtle.digest("SHA-256", bytes);
+        return Array.from(new Uint8Array(digest), function (byte) { return ("0" + byte.toString(16)).slice(-2); }).join("");
+    }
     async function scanDay(day, mode) {
         mode = mode || displayMode;
         var ctx = await dayContext(day, mode), storage = await optionalDirectory(root.handle, dataDirectory);
@@ -413,16 +417,22 @@ var WorkloadShare = (function () {
                 var file = await handle.getFile();
                 // A newly created event is empty until its writable stream closes.
                 if (!file.size) { if (cached) { ctx.invalidError = failure("保存済みの共有履歴が空になっています：" + name); throw ctx.invalidError; } continue; }
-                var mark = file.size + ":" + file.lastModified;
+                var mark = file.size + ":" + file.lastModified, oversized = file.size > 2 * 1024 * 1024;
                 if (cached) {
-                    if (cached.mark !== mark) { ctx.invalidError = failure("保存済みの共有履歴が書き換えられています：" + name); throw ctx.invalidError; }
+                    if (cached.mark === mark) { continue; }
+                    // 更新日時などが変わっても、読み込み済みの内容と一致すれば履歴を維持する。
+                    if (oversized || cached.fingerprint !== await eventFingerprint(await file.arrayBuffer())) {
+                        ctx.invalidError = failure("保存済みの共有履歴が書き換えられています：" + name); throw ctx.invalidError;
+                    }
+                    cached.mark = mark;
                     continue;
                 }
-                if (file.size > 2 * 1024 * 1024) { throw failure("共有操作のファイルが大きすぎます：" + name); }
-                var content = await file.text(), event;
+                if (oversized) { throw failure("共有操作のファイルが大きすぎます：" + name); }
+                var bytes = await file.arrayBuffer(), content = new TextDecoder().decode(bytes), event;
                 try { event = JSON.parse(content); }
                 catch (error) { throw failure("共有履歴を読み込めません。元ファイルは変更しません：" + name); }
-                validateEvent(event, name, day, mode); ctx.events.set(name, { event: event, mark: mark });
+                validateEvent(event, name, day, mode);
+                ctx.events.set(name, { event: event, mark: mark, fingerprint: await eventFingerprint(bytes) });
             }
         }
         for (var cachedName of ctx.events.keys()) {
