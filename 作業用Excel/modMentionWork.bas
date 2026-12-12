@@ -600,6 +600,28 @@ Private Sub FormatWorkStatus(ByVal ws As Worksheet)
     Next condition
     If Not hasMine Then ColorWorkCells cellsToFormat, myRule, RGB(255, 242, 206), RGB(113, 80, 17)
     If Not hasOther Then ColorWorkCells cellsToFormat, otherRule, RGB(231, 233, 252), RGB(62, 66, 134)
+
+    ' 選択表示とD列の文字書式を優先し、依頼全体には背景色だけを付ける。
+    Set cellsToFormat = ws.Range("C2:Y" & ws.Rows.Count)
+    AddStatusRowFill cellsToFormat, myRule, RGB(255, 242, 206)
+    AddStatusRowFill cellsToFormat, otherRule, RGB(231, 233, 252)
+    AddStatusRowFill cellsToFormat, "=$D2=""対応中（担当不明）""", RGB(255, 229, 204)
+    AddStatusRowFill cellsToFormat, "=$D2=""未対応""", RGB(237, 242, 247)
+    AddStatusRowFill cellsToFormat, "=$D2=""完了""", RGB(231, 237, 243)
+End Sub
+
+Private Sub AddStatusRowFill(ByVal target As Range, ByVal formula As String, ByVal fillColor As Long)
+    Dim condition As Object
+    For Each condition In target.Cells(1, 1).FormatConditions
+        If condition.Type = xlExpression Then
+            If condition.Formula1 = formula And condition.AppliesTo.Address = target.Address Then Exit Sub
+        End If
+    Next condition
+    With target.FormatConditions.Add(Type:=xlExpression, Formula1:=formula)
+        .SetLastPriority
+        .StopIfTrue = False
+        .Interior.Color = fillColor
+    End With
 End Sub
 
 Private Sub AddWorkButton(ByVal anchor As Range, ByVal caption As String, ByVal action As String)
