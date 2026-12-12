@@ -33,6 +33,9 @@ Private Const IN_PROGRESS As String = "対応中"
 Private Const COMPLETED As String = "完了"
 Private Const PICKABLE As String = "選択可"
 Private Const PICKED As String = "選択済"
+Private Const PICK_BLOCKED As String = "選択不可"
+Private Const START_BLOCKED_MESSAGE As String = _
+    "自分の「対応中」が残っています。先に完了してから、未対応の依頼を選択してください。"
 Private Const PICKED_ROW_FORMULA As String = "=$C2=""選択済"""
 Private Const SOURCE_COLS As Long = 22
 Private Const SOURCE_ID As Long = 21
@@ -51,6 +54,7 @@ Private mPicked As Object
 Private mVisibleRequestIds As Variant
 Private mAccount As String
 Private mSelecting As Boolean
+Private mHasOwnInProgress As Boolean
 
 Private Const STORAGE_ERROR As Long = vbObjectError + 1600
 Private Const STATUS_EXTENSION As String = ".csv"
@@ -100,6 +104,7 @@ Public Sub ToggleMentionSelection()
     End If
 
     Set mPicked = NewRequestMap()
+    mHasOwnInProgress = HasOwnInProgress(mStates)
     mSelecting = True
     If PaintSelection() = 0 Then
         EndMentionSelection
@@ -129,6 +134,11 @@ Public Sub PickMentionRow(ByVal target As Range)
     If Len(requestId) = 0 Or Not mStates.Exists(requestId) Then Exit Sub
     action = AvailableAction(mStates(requestId))
     If Len(action) = 0 Then Exit Sub
+    If action = IN_PROGRESS And mHasOwnInProgress Then
+        target.Offset(0, 1).Select
+        MsgBox START_BLOCKED_MESSAGE, vbInformation, "依頼の選択"
+        Exit Sub
+    End If
 
     If mPicked.Exists(requestId) Then
         mPicked.Remove requestId
@@ -156,7 +166,9 @@ Private Sub ConfirmMentionSelection()
     Dim details As String, failure As String, reason As String, result As String
     Dim oldCancelKey As XlEnableCancelKey
     Dim screenUpdates As Boolean, restoreApplication As Boolean
+    Dim accountLock As LongPtr, startBlocked As Boolean
 
+    accountLock = -1
     If mPicked.Count = 0 Then
         EndMentionSelection
         Exit Sub
@@ -184,11 +196,19 @@ Private Sub ConfirmMentionSelection()
     Application.ScreenUpdating = False
 
     outboxPath = GetOutbox()
+    If startCount > 0 Then
+        accountLock = AcquireAccountStartLock(outboxPath, mAccount)
+        If accountLock = -1 Then
+            Err.Raise WORK_ERROR, , "同じアカウントで担当開始を確定中です。少し待ってから再度お試しください。"
+        End If
+    End If
     Set fresh = ReadWorkSnapshot(outboxPath, data)
+    ' 同じアカウントの別ウィンドウで先に着手していないか、確定直前に確認する。
+    If startCount > 0 Then startBlocked = HasOwnInProgress(fresh)
     For Each requestId In mPicked.Keys
         action = mPicked(requestId)
         reason = vbNullString
-        result = CommitRequest(outboxPath, CStr(requestId), action, fresh, reason)
+        result = CommitRequest(outboxPath, CStr(requestId), action, fresh, startBlocked, reason)
         Select Case result
             Case "OK"
                 If action = COMPLETED Then
@@ -205,6 +225,10 @@ Private Sub ConfirmMentionSelection()
             details = details & vbCrLf & Left$(CStr(requestId) & "  " & reason, 140)
         End If
     Next requestId
+    If accountLock <> -1 Then
+        CloseHandle accountLock
+        accountLock = -1
+    End If
     result = "担当開始 " & starts & "件・完了 " & finishes & "件"
     If skipped > 0 Then result = result & vbCrLf & "スキップ " & skipped & "件"
     If failedCount > 0 Then result = result & vbCrLf & "書き出しエラー " & failedCount & "件"
@@ -222,6 +246,7 @@ Private Sub ConfirmMentionSelection()
 Failed:
     failure = Err.Description
     On Error Resume Next
+    If accountLock <> -1 Then CloseHandle accountLock
     If restoreApplication Then
         Application.ScreenUpdating = screenUpdates
         Application.EnableCancelKey = oldCancelKey
@@ -236,12 +261,16 @@ Failed:
 End Sub
 
 Private Function CommitRequest(ByVal outboxPath As String, ByVal requestId As String, _
-                               ByVal action As String, ByVal fresh As Object, _
+                               ByVal action As String, ByVal fresh As Object, ByVal startBlocked As Boolean, _
                                ByRef reason As String) As String
     Dim current As Variant
 
     On Error GoTo Failed
     CommitRequest = "SKIP"
+    If action = IN_PROGRESS And startBlocked Then
+        reason = START_BLOCKED_MESSAGE
+        Exit Function
+    End If
     reason = "担当または対応状況が変わりました。"
     If Not fresh.Exists(requestId) Then Exit Function
     current = fresh(requestId)
@@ -685,14 +714,17 @@ Private Sub SetSelectionButtonCaption(ByVal caption As String)
 End Sub
 
 Private Function PaintSelection() As Long
-    Dim row As Long, requestId As String, values() As Variant
+    Dim row As Long, requestId As String, action As String, values() As Variant
     If Not IsArray(mVisibleRequestIds) Then Exit Function
     ReDim values(1 To UBound(mVisibleRequestIds), 1 To 1)
     If mSelecting Then
         For row = 1 To UBound(mVisibleRequestIds)
             requestId = mVisibleRequestIds(row)
             If Len(requestId) > 0 Then
-                If Len(AvailableAction(mStates(requestId))) > 0 Then
+                action = AvailableAction(mStates(requestId))
+                If action = IN_PROGRESS And mHasOwnInProgress Then
+                    values(row, 1) = PICK_BLOCKED
+                ElseIf Len(action) > 0 Then
                     values(row, 1) = PICKABLE
                     PaintSelection = PaintSelection + 1
                 End If
@@ -723,6 +755,16 @@ Private Function AvailableAction(ByVal item As Variant) As String
         Case IN_PROGRESS
             If StrComp(item(1), mAccount, vbTextCompare) = 0 Then AvailableAction = COMPLETED
     End Select
+End Function
+
+Private Function HasOwnInProgress(ByVal states As Object) As Boolean
+    Dim item As Variant
+    For Each item In states.Items
+        If AvailableAction(item) = COMPLETED Then
+            HasOwnInProgress = True
+            Exit Function
+        End If
+    Next item
 End Function
 
 Private Function NewRequestMap() As Object
@@ -797,6 +839,36 @@ Private Function StatusFileName(ByVal state As String, ByVal account As String, 
     StatusFileName = state & "_" & account & "_" & requestId & STATUS_EXTENSION
 End Function
 
+Private Function AcquireAccountStartLock(ByVal outbox As String, ByVal account As String) As LongPtr
+    Dim files As Object, lockPath As String
+
+    If Not ValidFileNamePart(account) Then
+        Err.Raise STORAGE_ERROR, , "ファイル名に使えないPCのアカウント名です。"
+    End If
+    Set files = OpenOutbox(outbox)
+    lockPath = files.BuildPath(outbox, "~account_" & account & ".lock")
+    If Len(lockPath) >= MAX_PATH Then Err.Raise STORAGE_ERROR, , "書き出し先のパスが長すぎます。"
+    AcquireAccountStartLock = TryOpenWorkLock(files, lockPath, "担当開始のためのロックを取得できません。")
+End Function
+
+Private Function TryOpenWorkLock(ByVal files As Object, ByVal lockPath As String, _
+                                 ByVal failureMessage As String) As LongPtr
+    Dim handle As LongPtr, windowsError As Long
+
+    handle = CreateFileW(StrPtr(lockPath), GENERIC_WRITE Or DELETE_ACCESS, 0, _
+                         0, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN Or FILE_FLAG_DELETE_ON_CLOSE, 0)
+    windowsError = Err.LastDllError
+    TryOpenWorkLock = handle
+    If handle <> -1 Then Exit Function
+    Select Case windowsError
+        Case ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DELETE_PENDING
+            Exit Function
+        Case ERROR_ACCESS_DENIED
+            If files.FileExists(lockPath) Then Exit Function
+    End Select
+    RaiseWindowsError failureMessage, windowsError
+End Function
+
 Private Function WorkPublishStatus(ByVal outbox As String, ByVal requestId As String, _
                                   ByVal state As String, ByVal account As String) As Boolean
     Dim files As Object
@@ -826,18 +898,8 @@ Private Function WorkPublishStatus(ByVal outbox As String, ByVal requestId As St
     End If
 
     ' 同じ依頼の開始・完了を直列化する。Excel終了時はOSがハンドルを閉じる。
-    lockHandle = CreateFileW(StrPtr(lockPath), GENERIC_WRITE Or DELETE_ACCESS, 0, _
-                             0, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN Or FILE_FLAG_DELETE_ON_CLOSE, 0)
-    windowsError = Err.LastDllError
-    If lockHandle = -1 Then
-        Select Case windowsError
-            Case ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DELETE_PENDING
-                GoTo CleanUp
-            Case ERROR_ACCESS_DENIED
-                If files.FileExists(lockPath) Then GoTo CleanUp
-        End Select
-        RaiseWindowsError "依頼を書き出すためのロックを取得できません。", windowsError
-    End If
+    lockHandle = TryOpenWorkLock(files, lockPath, "依頼を書き出すためのロックを取得できません。")
+    If lockHandle = -1 Then GoTo CleanUp
 
     previous = ReadRequestReceipt(files, outbox, requestId)
     If IsArray(previous) Then
