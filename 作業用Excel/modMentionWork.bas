@@ -7,12 +7,17 @@ Option Explicit
 ' 更新の場合は、既存の modMentionWork と modMentionWorkStorage を取り外してから、
 ' 新しい modMentionWork を1本だけ取り込みます。
 ' 作業用 .xlsm、「メンション集計用」Excel、「書き込み用」フォルダを同じ階層に置きます。
-' 下の2つのイベントは各行の先頭のコメント記号を外し、作業用ブックの
+' 下の3つのイベントは各行の先頭のコメント記号を外し、作業用ブックの
 ' ThisWorkbook に貼り付けます。既存の同名イベントがある場合は置き換えます。
 ' 取り込み後は［デバッグ］→［VBAProject のコンパイル］で確認し、.xlsm を保存します。
 '
 ' Private Sub Workbook_Open()
 '     modMentionWork.RefreshMentionWork
+'     modMentionWork.StartMentionSync
+' End Sub
+'
+' Private Sub Workbook_BeforeClose(Cancel As Boolean)
+'     If Not Cancel Then modMentionWork.StopMentionSync
 ' End Sub
 '
 ' Private Sub Workbook_SheetSelectionChange(ByVal Sh As Object, ByVal Target As Range)
@@ -37,6 +42,9 @@ Private Const PICK_BLOCKED As String = "選択不可"
 Private Const START_BLOCKED_MESSAGE As String = _
     "自分の「対応中」が残っています。先に完了してから、未対応の依頼を選択してください。"
 Private Const PICKED_ROW_FORMULA As String = "=$C2=""選択済"""
+Private Const MY_STATUS As String = "対応中（自分）"
+Private Const OTHER_STATUS As String = "対応中（他）"
+Private Const SYNC_SECONDS As Long = 30
 Private Const SOURCE_COLS As Long = 22
 Private Const SOURCE_ID As Long = 21
 Private Const PICK_COL As Long = 3
@@ -55,6 +63,10 @@ Private mVisibleRequestIds As Variant
 Private mAccount As String
 Private mSelecting As Boolean
 Private mHasOwnInProgress As Boolean
+Private mSummaryData As Variant
+Private mSummaryVersion As String
+Private mNextSync As Date
+Private mSyncProcedure As String
 
 Private Const STORAGE_ERROR As Long = vbObjectError + 1600
 Private Const STATUS_EXTENSION As String = ".csv"
@@ -73,6 +85,21 @@ Private Const ERROR_FILE_EXISTS As Long = 80
 Private Const ERROR_ALREADY_EXISTS As Long = 183
 Private Const ERROR_DELETE_PENDING As Long = 303
 
+' WIN32_FILE_ATTRIBUTE_DATA。秒未満の更新も区別するため、時刻はFILETIMEのまま比較する。
+Private Type WorkFileInfo
+    attributes As Long
+    createdLow As Long
+    createdHigh As Long
+    accessedLow As Long
+    accessedHigh As Long
+    writtenLow As Long
+    writtenHigh As Long
+    sizeHigh As Long
+    sizeLow As Long
+End Type
+
+Private Declare PtrSafe Function GetFileAttributesExW Lib "kernel32" ( _
+    ByVal fileName As LongPtr, ByVal infoLevel As Long, ByRef info As WorkFileInfo) As Long
 Private Declare PtrSafe Function CreateFileW Lib "kernel32" ( _
     ByVal fileName As LongPtr, ByVal access As Long, ByVal shareMode As Long, _
     ByVal securityAttributes As LongPtr, ByVal creationDisposition As Long, _
@@ -87,7 +114,45 @@ Private Declare PtrSafe Function GetTempFileNameW Lib "kernel32" ( _
 
 Public Sub RefreshMentionWork()
     Dim failure As String
-    If Not RefreshView(failure) Then MsgBox failure, vbExclamation, "更新"
+    If Not RefreshView(failure, True) Then MsgBox failure, vbExclamation, "更新"
+    ' 閉じる操作が保存確認でキャンセルされた場合も［更新］で自動更新を再開する。
+    If Len(mSyncProcedure) > 0 Then StartMentionSync
+End Sub
+
+' 開始と終了はThisWorkbookのイベントから呼ぶ。複数のブックを開いても予約先を混同しない。
+Public Sub StartMentionSync()
+    If mNextSync <> 0 Then Exit Sub
+    On Error GoTo Failed
+    mSyncProcedure = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!modMentionWork.PollMentionStatus"
+    mNextSync = DateAdd("s", SYNC_SECONDS, Now)
+    Application.OnTime EarliestTime:=mNextSync, Procedure:=mSyncProcedure
+    Exit Sub
+Failed:
+    mNextSync = 0
+    MsgBox "自動更新を予約できません。［更新］で一覧を確認してください。" & vbCrLf & _
+           Err.Description, vbExclamation, "自動更新"
+End Sub
+
+Public Sub StopMentionSync()
+    If mNextSync = 0 Then Exit Sub
+    On Error Resume Next
+    Application.OnTime EarliestTime:=mNextSync, Procedure:=mSyncProcedure, Schedule:=False
+    mNextSync = 0
+End Sub
+
+Public Sub PollMentionStatus()
+    Dim failure As String
+    If mNextSync = 0 Then Exit Sub
+    ' OnTimeは秒単位に丸める。手動での二重実行だけを除外する。
+    If DateDiff("s", Now, mNextSync) > 1 Then Exit Sub
+    mNextSync = 0
+    On Error GoTo Reschedule
+    If Not mSelecting And Len(mAccount) > 0 Then
+        ' 接続失敗時は一覧を残す。ダイアログで他の作業を止めず、次回再試行する。
+        If Not RefreshView(failure, False, True) Then Debug.Print Now, failure
+    End If
+Reschedule:
+    StartMentionSync
 End Sub
 
 Public Sub ToggleMentionSelection()
@@ -108,6 +173,7 @@ Public Sub ToggleMentionSelection()
     mSelecting = True
     If PaintSelection() = 0 Then
         EndMentionSelection
+        MsgBox "現在、選択できる依頼はありません。", vbInformation, "選択開始"
         Exit Sub
     End If
     If ActiveCell.Column = PICK_COL Then ActiveCell.Offset(0, 1).Select
@@ -123,7 +189,7 @@ Failed:
 End Sub
 
 Public Sub PickMentionRow(ByVal target As Range)
-    Dim requestId As String, action As String
+    Dim requestId As String, action As String, item As Variant
 
     If Not mSelecting Then Exit Sub
     If target.Worksheet.Name <> WORK_SHEET Then Exit Sub
@@ -132,8 +198,15 @@ Public Sub PickMentionRow(ByVal target As Range)
     On Error GoTo Failed
     requestId = TextValue(target.Worksheet.Cells(target.Row, LAST_DATA_COL).Value2)
     If Len(requestId) = 0 Or Not mStates.Exists(requestId) Then Exit Sub
-    action = AvailableAction(mStates(requestId))
-    If Len(action) = 0 Then Exit Sub
+    item = mStates(requestId)
+    action = AvailableAction(item)
+    If Len(action) = 0 Then
+        If item(0) = IN_PROGRESS Then
+            target.Offset(0, 1).Select
+            MsgBox "自分が担当している依頼だけ完了にできます。", vbInformation, "依頼の選択"
+        End If
+        Exit Sub
+    End If
     If action = IN_PROGRESS And mHasOwnInProgress Then
         target.Offset(0, 1).Select
         MsgBox START_BLOCKED_MESSAGE, vbInformation, "依頼の選択"
@@ -162,7 +235,7 @@ Private Sub ConfirmMentionSelection()
     Dim requestId As Variant, action As String
     Dim starts As Long, finishes As Long, skipped As Long, failedCount As Long
     Dim startCount As Long, finishCount As Long
-    Dim fresh As Object, data As Variant, outboxPath As String
+    Dim fresh As Object, data As Variant, outboxPath As String, revision As String
     Dim details As String, failure As String, reason As String, result As String
     Dim oldCancelKey As XlEnableCancelKey
     Dim screenUpdates As Boolean, restoreApplication As Boolean
@@ -170,7 +243,7 @@ Private Sub ConfirmMentionSelection()
 
     accountLock = -1
     If mPicked.Count = 0 Then
-        EndMentionSelection
+        If Not RefreshView(failure) Then MsgBox failure, vbExclamation, "更新"
         Exit Sub
     End If
 
@@ -202,7 +275,7 @@ Private Sub ConfirmMentionSelection()
             Err.Raise WORK_ERROR, , "同じアカウントで担当開始を確定中です。少し待ってから再度お試しください。"
         End If
     End If
-    Set fresh = ReadWorkSnapshot(outboxPath, data)
+    Set fresh = ReadWorkSnapshot(outboxPath, data, revision)
     ' 同じアカウントの別ウィンドウで先に着手していないか、確定直前に確認する。
     If startCount > 0 Then startBlocked = HasOwnInProgress(fresh)
     For Each requestId In mPicked.Keys
@@ -290,24 +363,41 @@ Failed:
     CommitRequest = "ERROR"
 End Function
 
-Private Function RefreshView(ByRef failure As String) As Boolean
+Private Function RefreshView(ByRef failure As String, Optional ByVal forceRead As Boolean = False, _
+                             Optional ByVal background As Boolean = False) As Boolean
     Dim data As Variant, visibleRequestIds As Variant
-    Dim states As Object, screenUpdates As Boolean
+    Dim states As Object, screenUpdates As Boolean, revision As String
+    Dim wasSaved As Boolean
 
     screenUpdates = Application.ScreenUpdating
     On Error GoTo Failed
     Application.ScreenUpdating = False
 
-    If Not ThisWorkbook.ReadOnly Then ThisWorkbook.ChangeFileAccess xlReadOnly
-    EnsureWorkList
-    mAccount = Environ$("USERNAME")
-    If Len(mAccount) = 0 Then Err.Raise WORK_ERROR, , "PCのアカウント名を取得できません。"
+    If Not background Then
+        If Not ThisWorkbook.ReadOnly Then ThisWorkbook.ChangeFileAccess xlReadOnly
+        EnsureWorkList
+        mAccount = Environ$("USERNAME")
+        If Len(mAccount) = 0 Then Err.Raise WORK_ERROR, , "PCのアカウント名を取得できません。"
+    End If
+    wasSaved = ThisWorkbook.Saved
+    Set states = ReadWorkSnapshot(GetOutbox(), data, revision, forceRead)
+    If background And revision = mSummaryVersion Then
+        If SameWorkStates(states, mStates) Then
+            RefreshView = True
+            GoTo Finished
+        End If
+    End If
 
-    Set states = ReadWorkSnapshot(GetOutbox(), data)
-    RenderWorkList data, states, visibleRequestIds
+    RenderWorkList data, states, visibleRequestIds, (background And revision = mSummaryVersion)
+    If forceRead Or revision <> mSummaryVersion Then mSummaryData = data
+    mSummaryVersion = revision
     mVisibleRequestIds = visibleRequestIds
     Set mStates = states
-    EndMentionSelection
+    If background Then
+        If wasSaved Then ThisWorkbook.Saved = True
+    Else
+        EndMentionSelection
+    End If
     RefreshView = True
 
 Finished:
@@ -317,9 +407,22 @@ Finished:
 Failed:
     failure = Err.Description
     On Error Resume Next
-    EndMentionSelection
+    If Not background Then EndMentionSelection
     On Error GoTo 0
     GoTo Finished
+End Function
+
+Private Function SameWorkStates(ByVal latest As Object, ByVal previous As Object) As Boolean
+    Dim requestId As Variant, before As Variant, after As Variant
+    If previous Is Nothing Then Exit Function
+    If latest.Count <> previous.Count Then Exit Function
+    For Each requestId In latest.Keys
+        If Not previous.Exists(requestId) Then Exit Function
+        before = previous(requestId)
+        after = latest(requestId)
+        If before(0) <> after(0) Or before(1) <> after(1) Or before(2) <> after(2) Then Exit Function
+    Next requestId
+    SameWorkStates = True
 End Function
 
 Private Function WorkList() As Worksheet
@@ -367,6 +470,7 @@ Private Sub UpdateWorkListLayout(ByVal ws As Worksheet)
 
     ws.Unprotect
     ResizeWorkButtons ws
+    FormatWorkStatus ws
     If ws.Range("A2").MergeArea.Address = "$A$2:$B$2" Then
         ws.Range("A2:B2").UnMerge
         ws.Range("A2:B2").Clear
@@ -406,7 +510,6 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
         .Columns("A").ColumnWidth = REFRESH_BUTTON_COLUMN_WIDTH
         .Columns("B").ColumnWidth = SELECTION_BUTTON_COLUMN_WIDTH
         .Columns("C").ColumnWidth = 11
-        .Columns("D").ColumnWidth = 13
         .Range("C:Y").NumberFormat = "@"
         .Columns("C:D").HorizontalAlignment = xlCenter
 
@@ -432,7 +535,7 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
         lastRow = .Rows.Count
         ColorWorkCells .Range("C2:C" & lastRow), "=$C2=""選択可""", RGB(229, 244, 240), RGB(24, 84, 77)
         ColorWorkCells .Range("D2:D" & lastRow), "=$D2=""未対応""", RGB(237, 242, 247), RGB(48, 78, 102)
-        ColorWorkCells .Range("D2:D" & lastRow), "=$D2=""対応中""", RGB(255, 242, 206), RGB(113, 80, 17)
+        FormatWorkStatus ws
         ColorWorkCells .Range("D2:D" & lastRow), "=$D2=""完了""", RGB(231, 237, 243), RGB(67, 88, 107)
         AddPickedRowHighlight .Range("C2:Y" & lastRow)
     End With
@@ -445,6 +548,24 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
             .FreezePanes = True
         End With
     End If
+End Sub
+
+Private Sub FormatWorkStatus(ByVal ws As Worksheet)
+    Dim cellsToFormat As Range, condition As Object
+    Dim myRule As String, otherRule As String, hasMine As Boolean, hasOther As Boolean
+
+    If ws.Columns("D").ColumnWidth < 26 Then ws.Columns("D").ColumnWidth = 26
+    Set cellsToFormat = ws.Range("D2:D" & ws.Rows.Count)
+    myRule = "=$D2=""" & MY_STATUS & """"
+    otherRule = "=LEFT($D2," & Len(OTHER_STATUS) & ")=""" & OTHER_STATUS & """"
+    For Each condition In cellsToFormat.Cells(1, 1).FormatConditions
+        If condition.Type = xlExpression Then
+            If condition.Formula1 = myRule Then hasMine = True
+            If condition.Formula1 = otherRule Then hasOther = True
+        End If
+    Next condition
+    If Not hasMine Then ColorWorkCells cellsToFormat, myRule, RGB(255, 242, 206), RGB(113, 80, 17)
+    If Not hasOther Then ColorWorkCells cellsToFormat, otherRule, RGB(231, 233, 252), RGB(62, 66, 134)
 End Sub
 
 Private Sub AddWorkButton(ByVal anchor As Range, ByVal caption As String, ByVal action As String)
@@ -485,6 +606,7 @@ End Sub
 Private Sub ColorWorkCells(ByVal target As Range, ByVal formula As String, _
                            ByVal fillColor As Long, ByVal fontColor As Long)
     With target.FormatConditions.Add(Type:=xlExpression, Formula1:=formula)
+        .SetLastPriority
         .Interior.Color = fillColor
         .Font.Color = fontColor
         .Font.Bold = True
@@ -500,14 +622,72 @@ Private Sub AddPickedRowHighlight(ByVal pickedRows As Range)
     End With
 End Sub
 
-Private Function ReadWorkSnapshot(ByVal outboxPath As String, ByRef data As Variant) As Object
-    Dim result As Object, receipts As Object, receipt As Variant
-    Dim row As Long, requestId As String, owner As String, status As String
-    Dim ownInProgress As Boolean
+Private Function SummaryVersion(ByVal source As String) As String
+    Dim info As WorkFileInfo
+    If GetFileAttributesExW(StrPtr(source), 0, info) = 0 Then
+        RaiseWindowsError "集計用Excelの保存日時を取得できません。", Err.LastDllError
+    End If
+    SummaryVersion = source & "|" & info.createdHigh & "|" & info.createdLow & "|" & _
+                     info.writtenHigh & "|" & info.writtenLow & "|" & info.sizeHigh & "|" & info.sizeLow
+End Function
+
+Private Function ReadWorkSnapshot(ByVal outboxPath As String, ByRef data As Variant, _
+                                  ByRef revision As String, Optional ByVal forceRead As Boolean = False) As Object
+    Dim receipts As Object, files As Object, source As String
 
     ' 集計側は保存してからCSVを移動するため、CSVの確認を先に行う。
     Set receipts = WorkReadStatus(outboxPath)
-    data = ReadSummaryData()
+    Set files = CreateObject("Scripting.FileSystemObject")
+    source = FindSummaryFile(files)
+    revision = SummaryVersion(source)
+    If Not forceRead And revision = mSummaryVersion And IsArray(mSummaryData) Then
+        data = mSummaryData
+        Set ReadWorkSnapshot = ResolveWorkStates(data, receipts, mStates)
+    Else
+        data = ReadSummaryData(source)
+        If SummaryVersion(source) <> revision Then
+            Err.Raise WORK_ERROR, , "集計用Excelが保存中です。少し待ってから再度お試しください。"
+        End If
+        Set ReadWorkSnapshot = ResolveWorkStates(data, receipts, UncollectedStates())
+    End If
+End Function
+
+Private Function SavedWorkState(ByVal owner As String) As Variant
+    Select Case owner
+        Case COMPLETED, "済"
+            SavedWorkState = Array(COMPLETED, vbNullString, False)
+        Case UNASSIGNED, vbNullString
+            SavedWorkState = Array(UNASSIGNED, vbNullString, False)
+        Case Else
+            SavedWorkState = Array(IN_PROGRESS, owner, StrComp(owner, mAccount, vbTextCompare) = 0)
+    End Select
+End Function
+
+' 別件の集計で保存版が変わっても、まだ集計に反映されていないCSVの状態は引き継ぐ。
+' 新しい集計に存在しないIDはResolveWorkStatesで除外する。
+Private Function UncollectedStates() As Object
+    Dim pending As Object, row As Long, requestId As String
+    Dim saved As Variant, item As Variant
+    If mStates Is Nothing Or Not IsArray(mSummaryData) Then Exit Function
+    Set pending = NewRequestMap()
+    For row = 2 To UBound(mSummaryData, 1)
+        requestId = TextValue(mSummaryData(row, SOURCE_ID))
+        If mStates.Exists(requestId) Then
+            saved = SavedWorkState(TextValue(mSummaryData(row, SOURCE_COLS)))
+            item = mStates(requestId)
+            If item(0) <> saved(0) Or (item(0) = IN_PROGRESS And Len(item(1)) = 0) Then
+                pending.Add requestId, item
+            End If
+        End If
+    Next row
+    Set UncollectedStates = pending
+End Function
+
+Private Function ResolveWorkStates(ByRef data As Variant, ByVal receipts As Object, _
+                                   ByVal previousStates As Object) As Object
+    Dim result As Object, item As Variant
+    Dim row As Long, requestId As String
+
     Set result = NewRequestMap()
     For row = 2 To UBound(data, 1)
         requestId = TextValue(data(row, SOURCE_ID))
@@ -515,32 +695,33 @@ Private Function ReadWorkSnapshot(ByVal outboxPath As String, ByRef data As Vari
             If result.Exists(requestId) Then
                 Err.Raise WORK_ERROR, , "集計に重複したRequestIDがあります。" & vbCrLf & requestId
             End If
-            owner = TextValue(data(row, SOURCE_COLS))
-            Select Case owner
-                Case COMPLETED
-                    status = COMPLETED
-                    owner = vbNullString
-                Case UNASSIGNED, vbNullString
-                    status = UNASSIGNED
-                    owner = vbNullString
-                Case Else
-                    status = IN_PROGRESS
-            End Select
-            ownInProgress = status = IN_PROGRESS And StrComp(owner, mAccount, vbTextCompare) = 0
-            If status <> COMPLETED And receipts.Exists(requestId) Then
-                receipt = receipts(requestId)
-                status = receipt(0)
-                owner = receipt(1)
-                ownInProgress = status = IN_PROGRESS And (ownInProgress Or CBool(receipt(2)))
+            item = SavedWorkState(TextValue(data(row, SOURCE_COLS)))
+            ' CSVがOLDに移動しても、直前の対応中・完了を取り消さない。
+            If Not previousStates Is Nothing Then
+                If previousStates.Exists(requestId) Then item = MergeWorkState(item, previousStates(requestId))
             End If
-            result.Add requestId, Array(status, owner, ownInProgress)
+            If receipts.Exists(requestId) Then item = MergeWorkState(item, receipts(requestId))
+            result.Add requestId, item
         End If
     Next row
-    Set ReadWorkSnapshot = result
+    Set ResolveWorkStates = result
 End Function
 
-Private Function ReadSummaryData() As Variant
-    Dim files As Object, source As String, sourceToOpen As String, tempPath As String
+Private Function MergeWorkState(ByVal current As Variant, ByVal incoming As Variant) As Variant
+    If current(0) = COMPLETED Or incoming(0) = UNASSIGNED Then
+        MergeWorkState = current
+    ElseIf incoming(0) = COMPLETED Or current(0) = UNASSIGNED Then
+        MergeWorkState = incoming
+    Else
+        ' 担当の競合時は完了を許可しない。自分の記録は新規着手の制限に使う。
+        If StrComp(current(1), incoming(1), vbTextCompare) <> 0 Then current(1) = vbNullString
+        current(2) = CBool(current(2)) Or CBool(incoming(2))
+        MergeWorkState = current
+    End If
+End Function
+
+Private Function ReadSummaryData(ByVal source As String) As Variant
+    Dim files As Object, sourceToOpen As String, tempPath As String
     Dim book As Workbook, existing As Workbook, summary As Worksheet
     Dim lastRow As Long, col As Long, data As Variant, headers As Variant
     Dim prevEvents As Boolean, prevSecurity As Long, changedSettings As Boolean
@@ -549,7 +730,6 @@ Private Function ReadSummaryData() As Variant
 
     On Error GoTo Failed
     Set files = CreateObject("Scripting.FileSystemObject")
-    source = FindSummaryFile(files)
     sourceToOpen = source
     For Each existing In Application.Workbooks
         If StrComp(existing.Name, files.GetFileName(source), vbTextCompare) = 0 Then
@@ -636,8 +816,20 @@ Private Function GetOutbox() As String
     End If
 End Function
 
+Private Function DisplayStatus(ByVal item As Variant) As String
+    If item(0) <> IN_PROGRESS Then
+        DisplayStatus = item(0)
+    ElseIf AvailableAction(item) = COMPLETED Then
+        DisplayStatus = MY_STATUS
+    ElseIf Len(item(1)) > 0 Then
+        DisplayStatus = OTHER_STATUS & " " & item(1)
+    Else
+        DisplayStatus = "対応中（担当不明）"
+    End If
+End Function
+
 Private Function OrderWorkRows(ByRef data As Variant, ByVal states As Object) As Long()
-    Dim groupedRows(1 To 4) As Collection, orderedRows() As Long
+    Dim groupedRows(1 To 5) As Collection, orderedRows() As Long
     Dim item As Variant, sourceRow As Variant, requestId As String
     Dim group As Long, row As Long, position As Long
 
@@ -646,13 +838,15 @@ Private Function OrderWorkRows(ByRef data As Variant, ByVal states As Object) As
     Next group
     For row = 2 To UBound(data, 1)
         requestId = TextValue(data(row, SOURCE_ID))
-        group = 4
+        group = 5
         If Len(requestId) > 0 Then
             item = states(requestId)
             Select Case item(0)
-                Case IN_PROGRESS: group = 1
-                Case UNASSIGNED: group = 2
-                Case COMPLETED: group = 3
+                Case IN_PROGRESS
+                    group = 2
+                    If AvailableAction(item) = COMPLETED Then group = 1
+                Case UNASSIGNED: group = 3
+                Case COMPLETED: group = 4
             End Select
         End If
         groupedRows(group).Add row
@@ -669,8 +863,9 @@ Private Function OrderWorkRows(ByRef data As Variant, ByVal states As Object) As
     OrderWorkRows = orderedRows
 End Function
 
-Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef visibleRequestIds As Variant)
-    Dim display() As Variant, item As Variant
+Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef visibleRequestIds As Variant, _
+                           ByVal statusOnly As Boolean)
+    Dim display() As Variant, item As Variant, currentIds As Variant
     Dim orderedRows() As Long
     Dim row As Long, displayRow As Long, col As Long, rowCount As Long, previousRow As Long
     Dim requestId As String, cellText As String
@@ -679,20 +874,38 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
     If rowCount > 0 Then
         orderedRows = OrderWorkRows(data, states)
         ReDim visibleRequestIds(1 To rowCount) As String
-        ReDim display(1 To rowCount, 1 To LAST_DATA_COL - DISPLAY_STATE + 1)
+        ' 1件でも配列で読めるよう、見出しを含めて現在のY列と照合する。
+        If statusOnly Then currentIds = WorkList().Cells(1, LAST_DATA_COL).Resize(rowCount + 1, 1).Value2
         For displayRow = 1 To rowCount
             row = orderedRows(displayRow)
-            requestId = TextValue(data(row, SOURCE_ID))
-            visibleRequestIds(displayRow) = requestId
+            visibleRequestIds(displayRow) = TextValue(data(row, SOURCE_ID))
+            If statusOnly Then
+                If TextValue(currentIds(displayRow + 1, 1)) <> visibleRequestIds(displayRow) Then statusOnly = False
+            End If
+        Next displayRow
+        If statusOnly Then
+            ReDim display(1 To rowCount, 1 To 1)
+        Else
+            ReDim display(1 To rowCount, 1 To LAST_DATA_COL - DISPLAY_STATE + 1)
+        End If
+        For displayRow = 1 To rowCount
+            requestId = visibleRequestIds(displayRow)
             If Len(requestId) > 0 Then
                 item = states(requestId)
-                display(displayRow, 1) = item(0)
+                display(displayRow, 1) = DisplayStatus(item)
             End If
-            For col = 1 To SOURCE_ID
-                cellText = TextValue(data(row, col))
-                If Len(cellText) > 0 Then display(displayRow, col + 1) = "'" & cellText
-            Next col
+            If Not statusOnly Then
+                row = orderedRows(displayRow)
+                For col = 1 To SOURCE_ID
+                    cellText = TextValue(data(row, col))
+                    If Len(cellText) > 0 Then display(displayRow, col + 1) = "'" & cellText
+                Next col
+            End If
         Next displayRow
+        If statusOnly Then
+            WorkList().Cells(2, DISPLAY_STATE).Resize(rowCount, 1).Value2 = display
+            Exit Sub
+        End If
     End If
 
     With WorkList()
@@ -704,6 +917,7 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
             .Range(.Cells(2, PICK_COL), .Cells(previousRow, LAST_DATA_COL)).ClearContents
         End If
         If rowCount > 0 Then
+            .Cells(2, DISPLAY_STATE).Resize(rowCount, 1).ShrinkToFit = True
             .Cells(2, DISPLAY_STATE).Resize(rowCount, LAST_DATA_COL - DISPLAY_STATE + 1).Value2 = display
         End If
     End With
@@ -717,15 +931,18 @@ Private Sub SetSelectionButtonCaption(ByVal caption As String)
 End Sub
 
 Private Function PaintSelection() As Long
-    Dim row As Long, requestId As String, action As String, values() As Variant
+    Dim row As Long, requestId As String, action As String, values() As Variant, item As Variant
     If Not IsArray(mVisibleRequestIds) Then Exit Function
     ReDim values(1 To UBound(mVisibleRequestIds), 1 To 1)
     If mSelecting Then
         For row = 1 To UBound(mVisibleRequestIds)
             requestId = mVisibleRequestIds(row)
             If Len(requestId) > 0 Then
-                action = AvailableAction(mStates(requestId))
-                If action = IN_PROGRESS And mHasOwnInProgress Then
+                item = mStates(requestId)
+                action = AvailableAction(item)
+                If item(0) = IN_PROGRESS And Len(action) = 0 Then
+                    values(row, 1) = PICK_BLOCKED
+                ElseIf action = IN_PROGRESS And mHasOwnInProgress Then
                     values(row, 1) = PICK_BLOCKED
                 ElseIf Len(action) > 0 Then
                     values(row, 1) = PICKABLE
@@ -820,20 +1037,13 @@ End Sub
 
 Private Sub AddReceiptStatus(ByVal statuses As Object, ByVal requestId As String, _
                              ByVal state As String, ByVal account As String)
-    Dim previous As Variant
+    Dim item As Variant
     Dim ownInProgress As Boolean
 
     ownInProgress = state = IN_PROGRESS And Len(account) > 0 And StrComp(account, mAccount, vbTextCompare) = 0
-    If statuses.Exists(requestId) Then
-        previous = statuses(requestId)
-        If previous(0) = COMPLETED Then Exit Sub
-        If state = IN_PROGRESS Then
-            ' 担当名が競合しても、自分の対応中の記録は新規着手の判定に使う。
-            ownInProgress = ownInProgress Or CBool(previous(2))
-            If StrComp(CStr(previous(1)), account, vbTextCompare) <> 0 Then account = vbNullString
-        End If
-    End If
-    statuses(requestId) = Array(state, account, ownInProgress)
+    item = Array(state, account, ownInProgress)
+    If statuses.Exists(requestId) Then item = MergeWorkState(statuses(requestId), item)
+    statuses(requestId) = item
 End Sub
 
 Private Function StatusFileState(ByVal fileName As String) As String
