@@ -13,6 +13,8 @@ Private Const IN_PROGRESS As String = "対応中"
 Private Const COMPLETED As String = "完了"
 Private Const IN_PROGRESS_PREFIX As String = IN_PROGRESS & "_"
 Private Const COMPLETED_PREFIX As String = COMPLETED & "_"
+' 「|」はWindowsのファイル名に使えないため、履歴内で実ファイル名と区別できる。
+Private Const HELD_ID_PREFIX As String = "保留ID|"
 
 Private Const CSV_HEADERS As String = _
     "送信日時|拠点|依頼者|依頼No.|組織|CA名|出社状況|" & _
@@ -23,11 +25,11 @@ Public Sub ImportMentionRequests()
     Dim book As Workbook
     Dim summary As Worksheet, history As Worksheet
     Dim files As Object, candidate As Object, archiveDays As Object
-    Dim newNames As New Collection, archiveNames As New Collection
+    Dim newNames As New Collection, requestFiles As Object, heldFiles As Object, heldIds As Object
     Dim requests As New Collection, fileRequests As Collection
     Dim statusNames As New Collection, completedNames As New Collection
     Dim requestRows As Object, statusIds As Object, oldStatuses As Object
-    Dim requestRow As Variant, fileName As Variant
+    Dim fileName As Variant
     Dim fields As Variant, currentStatus As Variant, requestId As String, row As Long
     Dim isCompleted As Boolean
     Dim statusCell As Range
@@ -69,7 +71,10 @@ Public Sub ImportMentionRequests()
         End With
     End If
     Set history = PrepareSheet(book, HISTORY_SHEET, "CSVファイル名|集計日")
-    Set archiveDays = ReadHistory(history)
+    Set heldIds = CreateObject("Scripting.Dictionary")
+    Set archiveDays = ReadHistory(history, heldIds)
+    Set requestFiles = CreateObject("Scripting.Dictionary")
+    Set heldFiles = CreateObject("Scripting.Dictionary")
 
     For Each candidate In files.GetFolder(inbox).Files
         If StrComp(files.GetExtensionName(candidate.Name), "csv", vbTextCompare) = 0 Then
@@ -78,23 +83,24 @@ Public Sub ImportMentionRequests()
                 statusNames.Add fileName
             ElseIf Left$(fileName, Len(COMPLETED_PREFIX)) = COMPLETED_PREFIX Then
                 completedNames.Add fileName
-            ElseIf archiveDays.Exists(fileName) Then
-                archiveNames.Add fileName
             Else
+                ' 同名でも別依頼の可能性がある。ファイル名の履歴は移動管理にだけ使う。
                 Set fileRequests = ReadCsv(CStr(candidate.Path), logPath)
                 If Not fileRequests Is Nothing Then
-                    For Each requestRow In fileRequests
-                        requests.Add requestRow
-                    Next requestRow
-                    newNames.Add fileName
-                    archiveDays.Add fileName, importDay
-                    archiveNames.Add fileName
+                    requestFiles.Add fileName, fileRequests
+                    If Not archiveDays.Exists(fileName) Then
+                        newNames.Add fileName
+                        archiveDays.Add fileName, importDay
+                    End If
                 End If
             End If
         End If
     Next candidate
 
-    If newNames.Count > 0 Then
+    If requestFiles.Count > 0 Then
+        SelectNewRequests summary, requestFiles, requests, heldFiles, heldIds, newNames, logPath
+    End If
+    If requests.Count > 0 Then
         Set dataTarget = summary.Cells(NextRow(summary.Range("A:V")), 1) _
             .Resize(requests.Count, CSV_COLUMNS)
         dataTarget.Value2 = RequestValues(requests)
@@ -153,8 +159,8 @@ Public Sub ImportMentionRequests()
     End If
     saved = True
 
-    For Each fileName In archiveNames
-        MoveCsv files, inbox, CStr(fileName), CStr(archiveDays(fileName)), logPath
+    For Each fileName In requestFiles.Keys
+        MoveCsv files, inbox, CStr(fileName), CStr(archiveDays(fileName)), logPath, "", heldFiles.Exists(fileName)
     Next fileName
     If statusNames.Count > 0 Then
         ArchiveStatusCsvs files, inbox, statusNames, statusIds, archiveDays, logPath
@@ -415,7 +421,7 @@ Private Function NextRow(ByVal searchRange As Range) As Long
     If Not lastCell Is Nothing Then NextRow = lastCell.Row + 1
 End Function
 
-Private Function ReadHistory(ByVal ws As Worksheet) As Object
+Private Function ReadHistory(ByVal ws As Worksheet, Optional ByVal heldIds As Object = Nothing) As Object
     Dim days As Object, entries As Variant, lastRow As Long, row As Long
     Dim fileName As String, importDay As String
     Set days = CreateObject("Scripting.Dictionary")
@@ -431,14 +437,89 @@ Private Function ReadHistory(ByVal ws As Worksheet) As Object
                 If Len(fileName) = 0 Or Not (importDay Like "########") Then
                     Err.Raise IMPORT_ERROR, , "取込履歴を確認してください。行 " & (row + 1)
                 End If
-                If days.Exists(fileName) Then
+                If Left$(fileName, Len(HELD_ID_PREFIX)) = HELD_ID_PREFIX Then
+                    If Not heldIds Is Nothing Then heldIds(Mid$(fileName, Len(HELD_ID_PREFIX) + 1)) = True
+                ElseIf days.Exists(fileName) Then
                     Err.Raise IMPORT_ERROR, , "取込履歴に同じファイル名があります " & fileName
+                Else
+                    days.Add fileName, importDay
                 End If
-                days.Add fileName, importDay
             End If
         Next row
     End If
     Set ReadHistory = days
+End Function
+
+Private Sub SelectNewRequests(ByVal summary As Worksheet, ByVal requestFiles As Object, _
+                              ByVal requests As Collection, ByVal heldFiles As Object, ByVal heldIds As Object, _
+                              ByVal newNames As Collection, ByVal logPath As String)
+    Dim existing As Object, pending As Object
+    Dim fileName As Variant, batch As Collection, fields As Variant, first As Variant
+    Dim requestId As String, row As Long, column As Long, reason As String
+    Set existing = ReadRequestRows(summary)
+    Set pending = CreateObject("Scripting.Dictionary")
+
+    ' 同じ回の新規IDに内容の異なる候補があれば、列挙順で採用せず全候補を保留する。
+    For Each fileName In requestFiles.Keys
+        Set batch = requestFiles(fileName)
+        For Each fields In batch
+            requestId = fields(CSV_COLUMNS)
+            If Len(Trim$(requestId)) > 0 And Not existing.Exists(requestId) And Not heldIds.Exists(requestId) Then
+                If pending.Exists(requestId) Then
+                    first = pending(requestId)
+                    For column = 1 To CSV_COLUMNS - 1
+                        If StrComp(first(column), fields(column), vbBinaryCompare) <> 0 Then
+                            ' 保留先への移動が一部だけ失敗しても、次回に残りを新規扱いしない。
+                            heldIds.Add requestId, True
+                            newNames.Add HELD_ID_PREFIX & requestId
+                            Exit For
+                        End If
+                    Next column
+                Else
+                    pending.Add requestId, fields
+                End If
+            End If
+        Next fields
+    Next fileName
+
+    ' 照合は依頼単位。保留行を含むCSVも、他の正常な新規依頼は一度だけ取り込む。
+    For Each fileName In requestFiles.Keys
+        Set batch = requestFiles(fileName)
+        For Each fields In batch
+            requestId = fields(CSV_COLUMNS)
+            reason = ""
+            If Len(Trim$(requestId)) = 0 Then
+                reason = "RequestIDが空です。"
+            ElseIf existing.Exists(requestId) Then
+                row = existing(requestId)
+                If row = 0 Then
+                    reason = "集計に同じRequestIDが複数あります。"
+                ElseIf Not MatchesSummary(summary, row, fields) Then
+                    reason = "同じRequestIDの集計済み依頼と内容が異なります。"
+                End If
+            ElseIf heldIds.Exists(requestId) Then
+                reason = "同じRequestIDの依頼内容が一致せず保留中です。"
+            ElseIf pending.Exists(requestId) Then
+                requests.Add fields
+                pending.Remove requestId
+            End If
+            If Len(reason) > 0 Then
+                heldFiles(fileName) = True
+                LogProblem logPath, "保留 " & fileName & " 依頼No." & fields(4), reason
+            End If
+        Next fields
+    Next fileName
+End Sub
+
+Private Function MatchesSummary(ByVal summary As Worksheet, ByVal row As Long, ByRef fields As Variant) As Boolean
+    Dim values As Variant, column As Long
+    ' U列のIDは照合済み。V～X列の対応状況・対応者・備考は比較しない。
+    values = summary.Cells(row, 1).Resize(1, CSV_COLUMNS - 1).Value2
+    For column = 1 To CSV_COLUMNS - 1
+        If IsError(values(1, column)) Then Exit Function
+        If StrComp(CStr(values(1, column)), fields(column), vbBinaryCompare) <> 0 Then Exit Function
+    Next column
+    MatchesSummary = True
 End Function
 
 Private Function RequestValues(ByVal requests As Collection) As Variant
@@ -570,12 +651,28 @@ Private Function ReadCsvField(ByRef csvText As String, ByRef position As Long) A
     ReadCsvField = Mid$(csvText, startAt, position - startAt)
 End Function
 
+Private Function RequestDestination(ByVal files As Object, ByVal folder As String, ByVal fileName As String) As String
+    Dim destination As String, stem As String, sequence As Long
+    destination = files.BuildPath(folder, fileName)
+    stem = files.GetBaseName(fileName)
+    sequence = 1
+    Do While files.FileExists(destination) Or files.FolderExists(destination)
+        sequence = sequence + 1
+        destination = files.BuildPath(folder, stem & "_" & Format$(sequence, "00") & ".csv")
+    Loop
+    RequestDestination = destination
+End Function
+
 Private Function MoveCsv(ByVal files As Object, ByVal inbox As String, ByVal fileName As String, _
                          ByVal importDay As String, ByVal logPath As String, _
-                         Optional ByVal requestId As String = "") As Boolean
+                         Optional ByVal requestId As String = "", Optional ByVal hold As Boolean = False) As Boolean
     Dim oldFolder As String, dayFolder As String, destination As String
     On Error GoTo Failed
-    oldFolder = files.BuildPath(inbox, "OLD")
+    If hold Then
+        oldFolder = files.BuildPath(inbox, "保留")
+    Else
+        oldFolder = files.BuildPath(inbox, "OLD")
+    End If
     dayFolder = files.BuildPath(oldFolder, importDay)
     If Not files.FolderExists(oldFolder) Then files.CreateFolder oldFolder
     If Not files.FolderExists(dayFolder) Then files.CreateFolder dayFolder
@@ -584,7 +681,9 @@ Private Function MoveCsv(ByVal files As Object, ByVal inbox As String, ByVal fil
         If Not files.FolderExists(dayFolder) Then files.CreateFolder dayFolder
     End If
     destination = files.BuildPath(dayFolder, fileName)
-    If Len(requestId) > 0 And Left$(fileName, Len(COMPLETED_PREFIX)) = COMPLETED_PREFIX Then
+    If Len(requestId) = 0 Then
+        destination = RequestDestination(files, dayFolder, fileName)
+    ElseIf Left$(fileName, Len(COMPLETED_PREFIX)) = COMPLETED_PREFIX Then
         If files.FileExists(destination) Then Err.Raise IMPORT_ERROR, , "移動先に同名のCSVがあります。"
         ' 削除に失敗した場合は完了CSVを入力側に残し、保存済みの履歴で再試行する。
         DeleteInProgressCsvs files, oldFolder, requestId
