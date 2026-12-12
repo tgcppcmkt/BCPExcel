@@ -975,7 +975,8 @@
     function applyShared(force) {
       var version, list, scroll, listTop, page, pageTop, pageLeft, focus, target, changes, i, key, staff;
       if (!sharedSnapshot || importBusy || shareWriteBusy || editing || pendingRemoval) { return; }
-      version = displayMode + "|" + sharedSnapshot.date + "|" + sharedSnapshot.revision;
+      // 競合で採用件数が同じまま結果が変わるため、共有履歴の更新時に差し替わる参照で判定する。
+      version = sharedSnapshot;
       if (!force && sharedVersion === version) { return; }
       sharedVersion = version; list = byId("rankingScroll"); scroll = list.scrollTop;
       listTop = list.getBoundingClientRect().top;

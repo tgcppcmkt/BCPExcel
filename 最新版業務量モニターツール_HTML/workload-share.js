@@ -542,7 +542,7 @@ var WorkloadShare = (function () {
             var jobs = pendingJobs(), failed = null;
             for (var i = 0; i < jobs.length; i++) {
                 var job = jobs[i]; if (!await belongs(job)) { continue; }
-                var entry = callbacks.get(job.id), callback = entry && entry.callback, error = null, ctx = null;
+                var error = null, ctx = null;
                 try {
                     ctx = await refreshDay(job.date, job.mode);
                     if (!own(ctx.state.ids, "@" + job.id)) {
@@ -570,8 +570,9 @@ var WorkloadShare = (function () {
                 }
                 /* 他方の保存待ちも元のモードへ再試行し、表示・入力欄には反映しない。 */
                 if (job.mode !== displayMode) {
+                    var other = callbacks.get(job.id);
                     callbacks.delete(job.id);
-                    if (callback) { callback(error, ctx ? ctx.snapshot : null, batchResult(ctx, job, error)); }
+                    if (other && other.callback) { other.callback(error, ctx ? ctx.snapshot : null, batchResult(ctx, job, error)); }
                     continue;
                 }
                 var today;
@@ -581,6 +582,8 @@ var WorkloadShare = (function () {
                 if (!error && isBatch(job.action.kind) && !result) {
                     error = failure("同時操作により" + batchLabel(job.action.kind) + "を反映できませんでした。最新の状態を確認してください。", true);
                 }
+                // 自動再送中に同じ操作が押されると、同じ操作番号に新しい通知先が登録される。
+                var entry = callbacks.get(job.id), callback = entry && entry.callback;
                 if (entry && error && error.retrying) { entry.callback = null; }
                 else { callbacks.delete(job.id); }
                 publish(today, error);
@@ -595,6 +598,16 @@ var WorkloadShare = (function () {
             var latest = await refreshDay(dayKey(new Date()));
             await completeJobsSavedInAnotherTab(missingJobs, latest);
             publish(latest, failed);
+            if (failed) {
+                // 先頭の保存失敗で待機した操作も画面へ一度だけ通知し、控えと再送順は維持する。
+                for (var waiting of callbacks.values()) {
+                    if (!waiting.callback || waiting.job.rootKey !== root.key || waiting.job.mode !== displayMode) { continue; }
+                    if (window.localStorage.getItem(pendingPrefix + waiting.job.id) === null) { continue; }
+                    var onHold = waiting.callback;
+                    waiting.callback = null;
+                    onHold(failed, lastState);
+                }
+            }
         } catch (error) {
             for (var entry of callbacks.values()) {
                 var notify = entry.callback;
