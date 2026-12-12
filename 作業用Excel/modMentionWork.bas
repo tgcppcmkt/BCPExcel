@@ -305,7 +305,11 @@ Private Sub ConfirmMentionSelection()
     result = "担当開始 " & starts & "件・完了 " & finishes & "件"
     If skipped > 0 Then result = result & vbCrLf & "スキップ " & skipped & "件"
     If failedCount > 0 Then result = result & vbCrLf & "書き出しエラー " & failedCount & "件"
-    If Not RefreshView(failure) Then details = details & vbCrLf & "一覧の更新 " & Left$(failure, 140)
+    If Not RefreshView(failure) Then
+        details = details & vbCrLf & "一覧の更新 " & Left$(failure, 140)
+    ElseIf starts + finishes > 0 Then
+        FocusNextRequest
+    End If
     Application.ScreenUpdating = screenUpdates
     Application.EnableCancelKey = oldCancelKey
     restoreApplication = False
@@ -331,6 +335,36 @@ Failed:
     Else
         MsgBox failure, vbExclamation, "確定を中断"
     End If
+End Sub
+
+' 並べ替え後の表示順で、自分の対応中、なければ着手できる未対応を探す。
+Private Function NextWorkRow() As Long
+    Dim position As Long, requestId As String, action As String
+    Dim hasOwn As Boolean
+    If Not IsArray(mVisibleRequestIds) Then Exit Function
+    hasOwn = HasOwnInProgress(mStates)
+    For position = 1 To UBound(mVisibleRequestIds)
+        requestId = mVisibleRequestIds(position)
+        If mStates.Exists(requestId) Then
+            action = AvailableAction(mStates(requestId))
+            If action = COMPLETED Or (action = IN_PROGRESS And Not hasOwn) Then
+                NextWorkRow = position + 1
+                Exit Function
+            End If
+        End If
+    Next position
+End Function
+
+Private Sub FocusNextRequest()
+    Dim targetRow As Long
+    ' 表示位置を変更できない場合も、保存済みの確定結果をそのまま通知する。
+    On Error GoTo Finished
+    If Not Application.ActiveSheet Is WorkList() Then Exit Sub
+    targetRow = NextWorkRow()
+    If targetRow < 2 Then Exit Sub
+    WorkList().Cells(targetRow, DISPLAY_STATE).Select
+    Application.ActiveWindow.ScrollRow = targetRow
+Finished:
 End Sub
 
 Private Function CommitRequest(ByVal outboxPath As String, ByVal requestId As String, _
