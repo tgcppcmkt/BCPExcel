@@ -503,6 +503,7 @@ End Sub
 Private Function ReadWorkSnapshot(ByVal outboxPath As String, ByRef data As Variant) As Object
     Dim result As Object, receipts As Object, receipt As Variant
     Dim row As Long, requestId As String, owner As String, status As String
+    Dim ownInProgress As Boolean
 
     ' 集計側は保存してからCSVを移動するため、CSVの確認を先に行う。
     Set receipts = WorkReadStatus(outboxPath)
@@ -525,12 +526,14 @@ Private Function ReadWorkSnapshot(ByVal outboxPath As String, ByRef data As Vari
                 Case Else
                     status = IN_PROGRESS
             End Select
+            ownInProgress = status = IN_PROGRESS And StrComp(owner, mAccount, vbTextCompare) = 0
             If status <> COMPLETED And receipts.Exists(requestId) Then
                 receipt = receipts(requestId)
                 status = receipt(0)
                 owner = receipt(1)
+                ownInProgress = status = IN_PROGRESS And (ownInProgress Or CBool(receipt(2)))
             End If
-            result.Add requestId, Array(status, owner)
+            result.Add requestId, Array(status, owner, ownInProgress)
         End If
     Next row
     Set ReadWorkSnapshot = result
@@ -760,7 +763,7 @@ End Function
 Private Function HasOwnInProgress(ByVal states As Object) As Boolean
     Dim item As Variant
     For Each item In states.Items
-        If AvailableAction(item) = COMPLETED Then
+        If CBool(item(2)) Then
             HasOwnInProgress = True
             Exit Function
         End If
@@ -818,15 +821,19 @@ End Sub
 Private Sub AddReceiptStatus(ByVal statuses As Object, ByVal requestId As String, _
                              ByVal state As String, ByVal account As String)
     Dim previous As Variant
+    Dim ownInProgress As Boolean
 
+    ownInProgress = state = IN_PROGRESS And Len(account) > 0 And StrComp(account, mAccount, vbTextCompare) = 0
     If statuses.Exists(requestId) Then
         previous = statuses(requestId)
         If previous(0) = COMPLETED Then Exit Sub
         If state = IN_PROGRESS Then
+            ' 担当名が競合しても、自分の対応中の記録は新規着手の判定に使う。
+            ownInProgress = ownInProgress Or CBool(previous(2))
             If StrComp(CStr(previous(1)), account, vbTextCompare) <> 0 Then account = vbNullString
         End If
     End If
-    statuses(requestId) = Array(state, account)
+    statuses(requestId) = Array(state, account, ownInProgress)
 End Sub
 
 Private Function StatusFileState(ByVal fileName As String) As String
