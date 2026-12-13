@@ -725,13 +725,17 @@ Private Function ReadWorkSnapshot(ByVal outboxPath As String, ByRef data As Vari
     End If
 End Function
 
-Private Function SavedWorkState(ByVal owner As String) As Variant
+Private Function SavedWorkState(ByRef data As Variant, ByVal row As Long) As Variant
+    Dim owner As String
+    owner = TextValue(data(row, SOURCE_COLS))
     Select Case owner
         Case COMPLETED, "済"
             SavedWorkState = Array(COMPLETED, vbNullString, False)
         Case UNASSIGNED, vbNullString
             SavedWorkState = Array(UNASSIGNED, vbNullString, False)
         Case Else
+            ' 旧形式はV列が担当名。新形式はV列が対応中で、W列に担当名が入る。
+            If owner = IN_PROGRESS Then owner = TextValue(data(row, SOURCE_COLS + 1))
             SavedWorkState = Array(IN_PROGRESS, owner, StrComp(owner, mAccount, vbTextCompare) = 0)
     End Select
 End Function
@@ -746,7 +750,7 @@ Private Function UncollectedStates() As Object
     For row = 2 To UBound(mSummaryData, 1)
         requestId = TextValue(mSummaryData(row, SOURCE_ID))
         If mStates.Exists(requestId) Then
-            saved = SavedWorkState(TextValue(mSummaryData(row, SOURCE_COLS)))
+            saved = SavedWorkState(mSummaryData, row)
             item = mStates(requestId)
             If item(0) <> saved(0) Or (item(0) = IN_PROGRESS And Len(item(1)) = 0) Then
                 pending.Add requestId, item
@@ -768,7 +772,7 @@ Private Function ResolveWorkStates(ByRef data As Variant, ByVal receipts As Obje
             If result.Exists(requestId) Then
                 Err.Raise WORK_ERROR, , "集計に重複したRequestIDがあります。" & vbCrLf & requestId
             End If
-            item = SavedWorkState(TextValue(data(row, SOURCE_COLS)))
+            item = SavedWorkState(data, row)
             ' CSVがOLDに移動しても、直前の対応中・完了を取り消さない。
             If Not previousStates Is Nothing Then
                 If previousStates.Exists(requestId) Then item = MergeWorkState(item, previousStates(requestId))
@@ -830,7 +834,7 @@ Private Function ReadSummaryData(ByVal source As String) As Variant
     If summary Is Nothing Then Err.Raise WORK_ERROR, , "集計用Excelに「集計」シートがありません。"
 
     lastRow = summary.Cells(summary.Rows.Count, SOURCE_ID).End(xlUp).Row
-    data = summary.Cells(1, 1).Resize(lastRow, SOURCE_COLS).Value2
+    data = summary.Cells(1, 1).Resize(lastRow, SOURCE_COLS + 1).Value2
     headers = Split(SOURCE_HEADERS, "|")
     For col = 1 To SOURCE_ID
         If TextValue(data(1, col)) <> headers(col - 1) Then

@@ -32,7 +32,7 @@ Public Sub ImportMentionRequests()
     Dim fileName As Variant
     Dim fields As Variant, currentStatus As Variant, requestId As String, row As Long
     Dim isCompleted As Boolean
-    Dim statusCell As Range
+    Dim statusCell As Range, ownerCell As Range
     Dim inbox As String, logPath As String, importDay As String
     Dim dataTarget As Range, historyTarget As Range
     Dim oldEvents As Boolean, oldCancelKey As XlEnableCancelKey
@@ -111,6 +111,7 @@ Public Sub ImportMentionRequests()
         statusNames.Add fileName
     Next fileName
     If statusNames.Count > 0 Then
+        If CStr(summary.Range("W1").Value2) <> "対応者" Then Err.Raise IMPORT_ERROR, , "集計シートのW1に「対応者」が必要です。"
         Set requestRows = ReadRequestRows(summary)
         Set statusIds = CreateObject("Scripting.Dictionary")
         Set oldStatuses = CreateObject("Scripting.Dictionary")
@@ -131,11 +132,16 @@ Public Sub ImportMentionRequests()
                         currentStatus = statusCell.Value2
                         If IsError(currentStatus) Then currentStatus = Empty
                         ' 別名の対応中CSVが後から届いても、完了済みの依頼を戻さない。
-                        If isCompleted Or CStr(currentStatus) <> COMPLETED Then
-                            If Not oldStatuses.Exists(row) Then
-                                oldStatuses.Add row, Array(statusCell.HasFormula, statusCell.Formula, statusCell.Value2)
+                        If isCompleted Or (CStr(currentStatus) <> COMPLETED And CStr(currentStatus) <> "済") Then
+                            Set ownerCell = statusCell.Offset(0, 1)
+                            RememberStatusCell oldStatuses, statusCell
+                            RememberStatusCell oldStatuses, ownerCell
+                            ownerCell.Value2 = StatusCellValue(fields(2))
+                            If isCompleted Then
+                                statusCell.Value2 = "済"
+                            Else
+                                statusCell.Value2 = IN_PROGRESS
                             End If
-                            statusCell.Value2 = StatusCellValue(fields(UBound(fields)))
                         End If
                         newNames.Add fileName
                         archiveDays.Add fileName, importDay
@@ -722,6 +728,7 @@ Private Function ReadStatusCsv(ByVal filePath As String, ByVal isCompleted As Bo
     If position <= Len(csvText) Or Len(fields(1)) = 0 Then
         Err.Raise IMPORT_ERROR, , "対応状況CSVにはRequestIDを含む1行が必要です。"
     End If
+    If Len(Trim$(fields(2))) = 0 Then Err.Raise IMPORT_ERROR, , "対応状況CSVのB1に対応者が必要です。"
     If isCompleted Then
         If fields(3) <> COMPLETED Then Err.Raise IMPORT_ERROR, , "完了CSVのC1を確認してください。"
     End If
@@ -765,19 +772,25 @@ Private Function StatusCellValue(ByVal value As Variant) As Variant
     End If
 End Function
 
+Private Sub RememberStatusCell(ByVal oldStatuses As Object, ByVal cell As Range)
+    If Not oldStatuses.Exists(cell.Address) Then
+        oldStatuses.Add cell.Address, Array(cell.HasFormula, cell.Formula, cell.Value2)
+    End If
+End Sub
+
 Private Sub RestoreStatuses(ByVal summary As Worksheet, ByVal oldStatuses As Object)
-    Dim row As Variant, previous As Variant
+    Dim cellAddress As Variant, previous As Variant
     On Error Resume Next
-    For Each row In oldStatuses.Keys
-        previous = oldStatuses(row)
-        With summary.Cells(CLng(row), CSV_COLUMNS + 1)
+    For Each cellAddress In oldStatuses.Keys
+        previous = oldStatuses(cellAddress)
+        With summary.Range(CStr(cellAddress))
             If previous(0) Then
                 .Formula = previous(1)
             Else
                 .Value2 = StatusCellValue(previous(2))
             End If
         End With
-    Next row
+    Next cellAddress
 End Sub
 
 Private Sub ArchiveStatusCsvs(ByVal files As Object, ByVal inbox As String, ByVal statusNames As Collection, _
