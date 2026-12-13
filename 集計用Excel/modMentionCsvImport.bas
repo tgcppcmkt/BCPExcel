@@ -590,7 +590,8 @@ Private Function ParseCsv(ByRef csvText As String) As Collection
 End Function
 
 Private Function ReadCsvRecord(ByRef csvText As String, ByRef position As Long, _
-                               Optional ByVal columnCount As Long = CSV_COLUMNS) As Variant
+                               Optional ByVal columnCount As Long = CSV_COLUMNS, _
+                               Optional ByVal statusCsv As Boolean = False) As Variant
     Dim fields() As String
     Dim column As Long
     ReDim fields(1 To columnCount)
@@ -606,6 +607,17 @@ Private Function ReadCsvRecord(ByRef csvText As String, ByRef position As Long, 
             position = position + 1
         End If
     Next column
+
+    ' 状態CSVの旧形式と備考付き4列形式に対応。戻り値の末尾は従来どおり担当者または完了。
+    If statusCsv And Mid$(csvText, position, 1) = "," Then
+        position = position + 1
+        If columnCount = 2 Then
+            If Len(ReadCsvField(csvText, position)) > 0 Then Err.Raise IMPORT_ERROR, , "対応中CSVのC列は空欄にしてください。"
+            If Mid$(csvText, position, 1) <> "," Then Err.Raise IMPORT_ERROR, , "備考列がありません。"
+            position = position + 1
+        End If
+        Call ReadCsvField(csvText, position)
+    End If
 
     Select Case Mid$(csvText, position, 1)
         Case vbCr
@@ -706,7 +718,7 @@ Private Function ReadStatusCsv(ByVal filePath As String, ByVal isCompleted As Bo
     position = 1
     columnCount = 2
     If isCompleted Then columnCount = 3
-    fields = ReadCsvRecord(csvText, position, columnCount)
+    fields = ReadCsvRecord(csvText, position, columnCount, True)
     If position <= Len(csvText) Or Len(fields(1)) = 0 Then
         Err.Raise IMPORT_ERROR, , "対応状況CSVにはRequestIDを含む1行が必要です。"
     End If

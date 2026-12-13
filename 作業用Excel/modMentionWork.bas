@@ -50,7 +50,8 @@ Private Const SOURCE_ID As Long = 21
 Private Const PICK_COL As Long = 3
 Private Const DISPLAY_STATE As Long = 4
 Private Const FIRST_DATA_COL As Long = 5
-Private Const LAST_DATA_COL As Long = 25
+Private Const ID_COL As Long = 25
+Private Const LAST_DATA_COL As Long = 26
 Private Const WORK_ERROR As Long = vbObjectError + 2100
 Private Const BUTTON_ROW_HEIGHT As Double = 42
 Private Const REFRESH_BUTTON_COLUMN_WIDTH As Double = 15
@@ -59,6 +60,7 @@ Private Const BUTTON_PADDING As Double = 5
 
 Private mStates As Object
 Private mPicked As Object
+Private mNotes As Object
 Private mVisibleRequestIds As Variant
 Private mAccount As String
 Private mSelecting As Boolean
@@ -196,7 +198,7 @@ Public Sub PickMentionRow(ByVal target As Range)
     If target.CountLarge <> 1 Then Exit Sub
     If target.Column <> PICK_COL Or target.Row < 2 Then Exit Sub
     On Error GoTo Failed
-    requestId = TextValue(target.Worksheet.Cells(target.Row, LAST_DATA_COL).Value2)
+    requestId = TextValue(target.Worksheet.Cells(target.Row, ID_COL).Value2)
     If Len(requestId) = 0 Or Not mStates.Exists(requestId) Then Exit Sub
     item = mStates(requestId)
     action = AvailableAction(item)
@@ -268,6 +270,7 @@ Private Sub ConfirmMentionSelection()
     Application.EnableCancelKey = xlErrorHandler
     Application.ScreenUpdating = False
 
+    CaptureWorkNotes
     outboxPath = GetOutbox()
     If startCount > 0 Then
         accountLock = AcquireAccountStartLock(outboxPath, mAccount)
@@ -410,6 +413,20 @@ Private Function RefreshView(ByRef failure As String, Optional ByVal forceRead A
     If Not background Then
         If Not ThisWorkbook.ReadOnly Then ThisWorkbook.ChangeFileAccess xlReadOnly
         EnsureWorkList
+        With WorkList()
+            If .Cells(1, LAST_DATA_COL).Value2 <> "備考" Then
+                If Not IsEmpty(.Cells(1, LAST_DATA_COL).Value2) Or Application.CountA(.Columns(LAST_DATA_COL)) > 0 Then
+                    Err.Raise WORK_ERROR, , "Z列に既存データがあります。備考列を追加できません。"
+                End If
+                .Columns(LAST_DATA_COL).NumberFormat = "@"
+                .Columns(LAST_DATA_COL).ColumnWidth = 36
+                .Cells(1, LAST_DATA_COL).Value2 = "備考"
+                .Cells(1, LAST_DATA_COL).Interior.Color = .Cells(1, ID_COL).Interior.Color
+                .Cells(1, LAST_DATA_COL).Font.Color = .Cells(1, ID_COL).Font.Color
+                .Cells(1, LAST_DATA_COL).Font.Bold = True
+                .Cells(1, LAST_DATA_COL).HorizontalAlignment = xlCenter
+            End If
+        End With
         mAccount = Environ$("USERNAME")
         If Len(mAccount) = 0 Then Err.Raise WORK_ERROR, , "PCのアカウント名を取得できません。"
     End If
@@ -511,7 +528,7 @@ Private Sub UpdateWorkListLayout(ByVal ws As Worksheet)
         ws.Rows(2).RowHeight = ws.StandardHeight
     End If
 
-    Set pickedRows = ws.Range("C2:Y" & ws.Rows.Count)
+    Set pickedRows = ws.Range("C2:Z" & ws.Rows.Count)
     For Each condition In pickedRows.Cells(1, 1).FormatConditions
         If condition.Type = xlExpression Then
             If condition.Formula1 = PICKED_ROW_FORMULA And condition.AppliesTo.Address = pickedRows.Address Then
@@ -544,7 +561,7 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
         .Columns("A").ColumnWidth = REFRESH_BUTTON_COLUMN_WIDTH
         .Columns("B").ColumnWidth = SELECTION_BUTTON_COLUMN_WIDTH
         .Columns("C").ColumnWidth = 11
-        .Range("C:Y").NumberFormat = "@"
+        .Range("C:Z").NumberFormat = "@"
         .Columns("C:D").HorizontalAlignment = xlCenter
 
         .Cells(1, PICK_COL).Value2 = "選択"
@@ -553,7 +570,7 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
             .Cells(1, FIRST_DATA_COL + column).Value2 = headers(column)
             .Columns(FIRST_DATA_COL + column).ColumnWidth = widths(column)
         Next column
-        With .Range("A1:Y1")
+        With .Range("A1:Z1")
             .Interior.Color = RGB(32, 59, 81)
             .Font.Color = vbWhite
             .Font.Bold = True
@@ -571,7 +588,7 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
         ColorWorkCells .Range("D2:D" & lastRow), "=$D2=""未対応""", RGB(237, 242, 247), RGB(48, 78, 102)
         FormatWorkStatus ws
         ColorWorkCells .Range("D2:D" & lastRow), "=$D2=""完了""", RGB(231, 237, 243), RGB(67, 88, 107)
-        AddPickedRowHighlight .Range("C2:Y" & lastRow)
+        AddPickedRowHighlight .Range("C2:Z" & lastRow)
     End With
 
     If Application.ActiveSheet Is ws Then
@@ -602,7 +619,7 @@ Private Sub FormatWorkStatus(ByVal ws As Worksheet)
     If Not hasOther Then ColorWorkCells cellsToFormat, otherRule, RGB(231, 233, 252), RGB(62, 66, 134)
 
     ' 選択表示とD列の文字書式を優先し、依頼全体には背景色だけを付ける。
-    Set cellsToFormat = ws.Range("C2:Y" & ws.Rows.Count)
+    Set cellsToFormat = ws.Range("C2:Z" & ws.Rows.Count)
     AddStatusRowFill cellsToFormat, myRule, RGB(255, 242, 206)
     AddStatusRowFill cellsToFormat, otherRule, RGB(231, 233, 252)
     AddStatusRowFill cellsToFormat, "=$D2=""対応中（担当不明）""", RGB(255, 229, 204)
@@ -919,6 +936,26 @@ Private Function OrderWorkRows(ByRef data As Variant, ByVal states As Object) As
     OrderWorkRows = orderedRows
 End Function
 
+' 並べ替え前と確定直前に、Y列のRequestIDに対応するZ列の入力を控える。
+Private Sub CaptureWorkNotes()
+    Dim values As Variant, row As Long, requestId As String, lastRow As Long
+    Set mNotes = NewRequestMap()
+    With WorkList()
+        lastRow = .Cells(.Rows.Count, ID_COL).End(xlUp).Row
+        If lastRow < 2 Then Exit Sub
+        values = .Cells(2, ID_COL).Resize(lastRow - 1, 2).Value2
+    End With
+    For row = 1 To UBound(values, 1)
+        requestId = TextValue(values(row, 1))
+        If Len(requestId) > 0 Then mNotes.Add requestId, TextValue(values(row, 2))
+    Next row
+End Sub
+
+Private Function WorkNote(ByVal requestId As String) As String
+    If mNotes Is Nothing Then Exit Function
+    If mNotes.Exists(requestId) Then WorkNote = mNotes(requestId)
+End Function
+
 Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef visibleRequestIds As Variant, _
                            ByVal statusOnly As Boolean)
     Dim display() As Variant, item As Variant, currentIds As Variant
@@ -926,12 +963,13 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
     Dim row As Long, displayRow As Long, col As Long, rowCount As Long, previousRow As Long
     Dim requestId As String, cellText As String
 
+    CaptureWorkNotes
     rowCount = UBound(data, 1) - 1
     If rowCount > 0 Then
         orderedRows = OrderWorkRows(data, states)
         ReDim visibleRequestIds(1 To rowCount) As String
         ' 1件でも配列で読めるよう、見出しを含めて現在のY列と照合する。
-        If statusOnly Then currentIds = WorkList().Cells(1, LAST_DATA_COL).Resize(rowCount + 1, 1).Value2
+        If statusOnly Then currentIds = WorkList().Cells(1, ID_COL).Resize(rowCount + 1, 1).Value2
         For displayRow = 1 To rowCount
             row = orderedRows(displayRow)
             visibleRequestIds(displayRow) = TextValue(data(row, SOURCE_ID))
@@ -956,6 +994,8 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
                     cellText = TextValue(data(row, col))
                     If Len(cellText) > 0 Then display(displayRow, col + 1) = "'" & cellText
                 Next col
+                cellText = WorkNote(requestId)
+                If Len(cellText) > 0 Then display(displayRow, LAST_DATA_COL - DISPLAY_STATE + 1) = "'" & cellText
             End If
         Next displayRow
         If statusOnly Then
@@ -965,7 +1005,7 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
     End If
 
     With WorkList()
-        previousRow = .Cells(.Rows.Count, LAST_DATA_COL).End(xlUp).Row
+        previousRow = .Cells(.Rows.Count, ID_COL).End(xlUp).Row
         If IsArray(mVisibleRequestIds) Then
             If previousRow < UBound(mVisibleRequestIds) + 1 Then previousRow = UBound(mVisibleRequestIds) + 1
         End If
@@ -1181,7 +1221,9 @@ Private Function WorkPublishStatus(ByVal outbox As String, ByVal requestId As St
     End If
 
     csvText = CsvField(requestId) & "," & CsvField(account)
-    If state = COMPLETED Then csvText = csvText & "," & CsvField(COMPLETED)
+    csvText = csvText & ","
+    If state = COMPLETED Then csvText = csvText & CsvField(COMPLETED)
+    csvText = csvText & "," & CsvField(SafeCsvNote(WorkNote(requestId)))
     tempPath = ReserveTempFile(outbox)
     SaveCsv tempPath, csvText & vbCrLf
 
@@ -1276,6 +1318,18 @@ Private Sub RaiseWindowsError(ByVal description As String, ByVal windowsError As
     Err.Raise STORAGE_ERROR, , description & " (Windows " & windowsError & ")"
 End Sub
 
+Private Function SafeCsvNote(ByVal note As String) As String
+    Dim pos As Long
+    ' ExcelでCSVを直接開いた場合に数式として解釈される入力を文字列にする。
+    For pos = 1 To Len(note)
+        If Mid$(note, pos, 1) > " " Then
+            If InStr("=+-@＝＋－＠", Mid$(note, pos, 1)) > 0 Then note = "'" & note
+            Exit For
+        End If
+    Next pos
+    SafeCsvNote = note
+End Function
+
 Private Function CsvField(ByVal value As String) As String
     CsvField = QUOTE & Replace(value, QUOTE, QUOTE & QUOTE) & QUOTE
 End Function
@@ -1295,7 +1349,7 @@ Private Sub SaveCsv(ByVal path As String, ByVal text As String)
     stream.WriteText text
     stream.Position = 0
     If StrComp(stream.ReadText(-1), text, vbBinaryCompare) <> 0 Then
-        Err.Raise STORAGE_ERROR, , "RequestIDまたはPCのアカウント名にShift_JISで保存できない文字が含まれています。"
+        Err.Raise STORAGE_ERROR, , "RequestID、PCのアカウント名または備考にShift_JISで保存できない文字が含まれています。"
     End If
     stream.Position = 0
     stream.SaveToFile path, 2 ' adSaveCreateOverWrite、自分の一時ファイル
@@ -1314,7 +1368,11 @@ Private Function ReadStatusFields(ByVal path As String, ByVal state As String) A
     columnCount = 2
     If state = COMPLETED Then columnCount = 3
     fields = ReadRecord(csvText, columnCount)
-    If Not IsArray(fields) Then Exit Function
+    If Not IsArray(fields) Then
+        fields = ReadRecord(csvText, 4)
+        If Not IsArray(fields) Then Exit Function
+        If state = IN_PROGRESS And Len(fields(2)) > 0 Then Exit Function
+    End If
     If Len(fields(0)) = 0 Or HasControlCharacters(fields(0)) Then Exit Function
     If Len(fields(1)) = 0 Or HasControlCharacters(fields(1)) Then Exit Function
     If state = COMPLETED Then
@@ -1335,7 +1393,7 @@ Private Function ReadRecord(ByVal csvText As String, ByVal columnCount As Long) 
     ElseIf Right$(csvText, 1) = vbLf Or Right$(csvText, 1) = vbCr Then
         csvText = Left$(csvText, Len(csvText) - 1)
     End If
-    If InStr(csvText, vbCr) > 0 Or InStr(csvText, vbLf) > 0 Then Exit Function
+
 
     size = Len(csvText)
     position = 1
@@ -1358,7 +1416,7 @@ Private Function ReadRecord(ByVal csvText As String, ByVal columnCount As Long) 
             Do While position <= size
                 character = Mid$(csvText, position, 1)
                 If character = "," Then Exit Do
-                If character = QUOTE Then Exit Function
+                If character = QUOTE Or character = vbCr Or character = vbLf Then Exit Function
                 field = field & character
                 position = position + 1
             Loop
