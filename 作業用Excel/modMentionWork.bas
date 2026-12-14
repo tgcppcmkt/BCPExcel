@@ -49,8 +49,9 @@ Private Const SOURCE_COLS As Long = 22
 Private Const SOURCE_ID As Long = 21
 Private Const PICK_COL As Long = 3
 Private Const DISPLAY_STATE As Long = 4
-Private Const FIRST_DATA_COL As Long = 5
-Private Const ID_COL As Long = 25
+Private Const NOTE_COL As Long = 5
+Private Const FIRST_DATA_COL As Long = 6
+Private Const ID_COL As Long = 26
 Private Const LAST_DATA_COL As Long = 26
 Private Const WORK_ERROR As Long = vbObjectError + 2100
 Private Const BUTTON_ROW_HEIGHT As Double = 42
@@ -413,20 +414,7 @@ Private Function RefreshView(ByRef failure As String, Optional ByVal forceRead A
     If Not background Then
         If Not ThisWorkbook.ReadOnly Then ThisWorkbook.ChangeFileAccess xlReadOnly
         EnsureWorkList
-        With WorkList()
-            If .Cells(1, LAST_DATA_COL).Value2 <> "備考" Then
-                If Not IsEmpty(.Cells(1, LAST_DATA_COL).Value2) Or Application.CountA(.Columns(LAST_DATA_COL)) > 0 Then
-                    Err.Raise WORK_ERROR, , "Z列に既存データがあります。備考列を追加できません。"
-                End If
-                .Columns(LAST_DATA_COL).NumberFormat = "@"
-                .Columns(LAST_DATA_COL).ColumnWidth = 36
-                .Cells(1, LAST_DATA_COL).Value2 = "備考"
-                .Cells(1, LAST_DATA_COL).Interior.Color = .Cells(1, ID_COL).Interior.Color
-                .Cells(1, LAST_DATA_COL).Font.Color = .Cells(1, ID_COL).Font.Color
-                .Cells(1, LAST_DATA_COL).Font.Bold = True
-                .Cells(1, LAST_DATA_COL).HorizontalAlignment = xlCenter
-            End If
-        End With
+        PrepareNoteLayout WorkList()
         mAccount = Environ$("USERNAME")
         If Len(mAccount) = 0 Then Err.Raise WORK_ERROR, , "PCのアカウント名を取得できません。"
     End If
@@ -566,6 +554,8 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
 
         .Cells(1, PICK_COL).Value2 = "選択"
         .Cells(1, DISPLAY_STATE).Value2 = STATE_HEADER
+        .Cells(1, NOTE_COL).Value2 = "備考"
+        .Columns(NOTE_COL).ColumnWidth = 36
         For column = LBound(headers) To UBound(headers)
             .Cells(1, FIRST_DATA_COL + column).Value2 = headers(column)
             .Columns(FIRST_DATA_COL + column).ColumnWidth = widths(column)
@@ -591,14 +581,68 @@ Private Sub FormatWorkList(ByVal ws As Worksheet)
         AddPickedRowHighlight .Range("C2:Z" & lastRow)
     End With
 
+    If Application.ActiveSheet Is ws Then Application.ActiveWindow.DisplayGridlines = False
+End Sub
+
+Private Sub PrepareNoteLayout(ByVal ws As Worksheet)
+    Dim headers As Variant, column As Long, lastRow As Long, values As Variant
+    With ws
+        If .Cells(1, NOTE_COL).Value2 <> "備考" Then
+            ' 旧配置のE～Y列を照合してからZ列の備考を先頭に移す。
+            headers = Split(SOURCE_HEADERS, "|")
+            For column = LBound(headers) To UBound(headers)
+                If .Cells(1, NOTE_COL + column).Value2 <> headers(column) Then
+                    Err.Raise WORK_ERROR, , "依頼一覧の見出しを確認してください。列 " & (NOTE_COL + column)
+                End If
+            Next column
+            If .Cells(1, ID_COL).Value2 <> "備考" And Application.CountA(.Columns(ID_COL)) > 0 Then
+                Err.Raise WORK_ERROR, , "Z列に既存データがあるため、備考列を移動できません。"
+            End If
+            lastRow = .Cells(.Rows.Count, ID_COL - 1).End(xlUp).Row
+            If .Cells(.Rows.Count, ID_COL).End(xlUp).Row > lastRow Then lastRow = .Cells(.Rows.Count, ID_COL).End(xlUp).Row
+            With .Range("E1:Z" & lastRow)
+                values = .Value2
+                MoveNoteValues values
+                .NumberFormat = "@"
+                .Value2 = values
+            End With
+            For column = ID_COL To FIRST_DATA_COL Step -1
+                .Columns(column).ColumnWidth = .Columns(column - 1).ColumnWidth
+            Next column
+            .Columns(NOTE_COL).ColumnWidth = 36
+        ElseIf .Cells(1, ID_COL).Value2 <> "RequestID" Then
+            Err.Raise WORK_ERROR, , "依頼一覧のZ列にRequestIDが必要です。"
+        End If
+    End With
     If Application.ActiveSheet Is ws Then
         With Application.ActiveWindow
-            .DisplayGridlines = False
-            .SplitRow = 1
-            .SplitColumn = 4
-            .FreezePanes = True
+            If Not .FreezePanes Or .SplitColumn <> NOTE_COL Or .SplitRow <> 1 Then
+                .FreezePanes = False
+                .ScrollColumn = 1
+                .ScrollRow = 1
+                .SplitRow = 1
+                .SplitColumn = NOTE_COL
+                .FreezePanes = True
+            End If
         End With
     End If
+End Sub
+
+Private Sub MoveNoteValues(ByRef values As Variant)
+    Dim row As Long, column As Long, note As Variant
+    For row = 1 To UBound(values, 1)
+        note = values(row, UBound(values, 2))
+        For column = UBound(values, 2) To 2 Step -1
+            values(row, column) = values(row, column - 1)
+        Next column
+        values(row, 1) = note
+        If row > 1 Then
+            For column = 1 To UBound(values, 2)
+                If Len(TextValue(values(row, column))) > 0 Then values(row, column) = "'" & values(row, column)
+            Next column
+        End If
+    Next row
+    values(1, 1) = "備考"
 End Sub
 
 Private Sub FormatWorkStatus(ByVal ws As Worksheet)
@@ -940,18 +984,18 @@ Private Function OrderWorkRows(ByRef data As Variant, ByVal states As Object) As
     OrderWorkRows = orderedRows
 End Function
 
-' 並べ替え前と確定直前に、Y列のRequestIDに対応するZ列の入力を控える。
+' 並べ替え前と確定直前に、Z列のRequestIDに対応するE列の入力を控える。
 Private Sub CaptureWorkNotes()
     Dim values As Variant, row As Long, requestId As String, lastRow As Long
     Set mNotes = NewRequestMap()
     With WorkList()
         lastRow = .Cells(.Rows.Count, ID_COL).End(xlUp).Row
         If lastRow < 2 Then Exit Sub
-        values = .Cells(2, ID_COL).Resize(lastRow - 1, 2).Value2
+        values = .Range("E2:Z" & lastRow).Value2
     End With
     For row = 1 To UBound(values, 1)
-        requestId = TextValue(values(row, 1))
-        If Len(requestId) > 0 Then mNotes.Add requestId, TextValue(values(row, 2))
+        requestId = TextValue(values(row, ID_COL - NOTE_COL + 1))
+        If Len(requestId) > 0 Then mNotes.Add requestId, TextValue(values(row, 1))
     Next row
 End Sub
 
@@ -972,7 +1016,7 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
     If rowCount > 0 Then
         orderedRows = OrderWorkRows(data, states)
         ReDim visibleRequestIds(1 To rowCount) As String
-        ' 1件でも配列で読めるよう、見出しを含めて現在のY列と照合する。
+        ' 1件でも配列で読めるよう、見出しを含めて現在のZ列と照合する。
         If statusOnly Then currentIds = WorkList().Cells(1, ID_COL).Resize(rowCount + 1, 1).Value2
         For displayRow = 1 To rowCount
             row = orderedRows(displayRow)
@@ -996,10 +1040,10 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
                 row = orderedRows(displayRow)
                 For col = 1 To SOURCE_ID
                     cellText = TextValue(data(row, col))
-                    If Len(cellText) > 0 Then display(displayRow, col + 1) = "'" & cellText
+                    If Len(cellText) > 0 Then display(displayRow, col + FIRST_DATA_COL - DISPLAY_STATE) = "'" & cellText
                 Next col
                 cellText = WorkNote(requestId)
-                If Len(cellText) > 0 Then display(displayRow, LAST_DATA_COL - DISPLAY_STATE + 1) = "'" & cellText
+                If Len(cellText) > 0 Then display(displayRow, NOTE_COL - DISPLAY_STATE + 1) = "'" & cellText
             End If
         Next displayRow
         If statusOnly Then
