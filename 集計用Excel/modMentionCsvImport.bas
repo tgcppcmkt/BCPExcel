@@ -32,7 +32,7 @@ Public Sub ImportMentionRequests()
     Dim fileName As Variant
     Dim fields As Variant, currentStatus As Variant, requestId As String, row As Long
     Dim isCompleted As Boolean
-    Dim statusCell As Range, ownerCell As Range
+    Dim statusCell As Range, ownerCell As Range, noteCell As Range
     Dim inbox As String, logPath As String, importDay As String
     Dim dataTarget As Range, historyTarget As Range
     Dim oldEvents As Boolean, oldCancelKey As XlEnableCancelKey
@@ -137,6 +137,13 @@ Public Sub ImportMentionRequests()
                             RememberStatusCell oldStatuses, statusCell
                             RememberStatusCell oldStatuses, ownerCell
                             ownerCell.Value2 = StatusCellValue(fields(2))
+                            If UBound(fields) = 4 Then
+                                If Len(fields(4)) > 0 Then
+                                    Set noteCell = statusCell.Offset(0, 2)
+                                    RememberStatusCell oldStatuses, noteCell
+                                    noteCell.Value2 = StatusCellValue(fields(4))
+                                End If
+                            End If
                             If isCompleted Then
                                 statusCell.Value2 = "済"
                             Else
@@ -614,7 +621,7 @@ Private Function ReadCsvRecord(ByRef csvText As String, ByRef position As Long, 
         End If
     Next column
 
-    ' 状態CSVの旧形式と備考付き4列形式に対応。戻り値の末尾は従来どおり担当者または完了。
+    ' 旧形式は従来の列数を保ち、備考付きの状態CSVはD列まで返す。
     If statusCsv And Mid$(csvText, position, 1) = "," Then
         position = position + 1
         If columnCount = 2 Then
@@ -622,7 +629,11 @@ Private Function ReadCsvRecord(ByRef csvText As String, ByRef position As Long, 
             If Mid$(csvText, position, 1) <> "," Then Err.Raise IMPORT_ERROR, , "備考列がありません。"
             position = position + 1
         End If
-        Call ReadCsvField(csvText, position)
+        ReDim Preserve fields(1 To 4)
+        fields(4) = ReadCsvField(csvText, position)
+        If Len(fields(4)) > 32767 Or InStr(fields(4), vbNullChar) > 0 Then
+            Err.Raise IMPORT_ERROR, , "Excelのセルに収まらない値があります。列 4"
+        End If
     End If
 
     Select Case Mid$(csvText, position, 1)
