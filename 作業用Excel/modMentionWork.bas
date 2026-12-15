@@ -150,6 +150,7 @@ Public Sub PollMentionStatus()
     If DateDiff("s", Now, mNextSync) > 1 Then Exit Sub
     mNextSync = 0
     On Error GoTo Reschedule
+    UpdateLogIndicator
     If Not mSelecting And Len(mAccount) > 0 Then
         ' 接続失敗時は一覧を残す。ダイアログで他の作業を止めず、次回再試行する。
         If Not RefreshView(failure, False, True) Then Debug.Print Now, failure
@@ -440,6 +441,7 @@ Private Function RefreshView(ByRef failure As String, Optional ByVal forceRead A
     RefreshView = True
 
 Finished:
+    If forceRead Then UpdateLogIndicator
     Application.ScreenUpdating = screenUpdates
     Exit Function
 
@@ -1065,6 +1067,33 @@ Private Sub RenderWorkList(ByRef data As Variant, ByVal states As Object, ByRef 
             .Cells(2, DISPLAY_STATE).Resize(rowCount, LAST_DATA_COL - DISPLAY_STATE + 1).Value2 = display
         End If
     End With
+End Sub
+
+' 集計ブックと同じ共有フォルダのログを確認する。本文は開かない。
+Private Sub UpdateLogIndicator()
+    Const FILE_NOT_FOUND As Long = 2
+    Const DIRECTORY_FLAG As Long = 16
+    Dim info As WorkFileInfo, logPath As String, labelText As String
+    Dim wasSaved As Boolean
+
+    On Error GoTo Finished
+    If Len(ThisWorkbook.Path) = 0 Or InStr(ThisWorkbook.Path, "://") > 0 Then Exit Sub
+    logPath = ThisWorkbook.Path & Application.PathSeparator & "集計エラー.log"
+    labelText = "更新"
+    If GetFileAttributesExW(StrPtr(logPath), 0, info) <> 0 Then
+        If (info.attributes And DIRECTORY_FLAG) = 0 Then labelText = "更新" & vbLf & "（ログ確認）"
+    ElseIf Err.LastDllError <> FILE_NOT_FOUND Then
+        ' 通信障害やアクセス拒否では表示を維持し、次回再確認する。
+        Exit Sub
+    End If
+
+    With WorkList().Buttons(1)
+        If Replace(.Caption, vbCr, vbNullString) = labelText Then Exit Sub
+        wasSaved = ThisWorkbook.Saved
+        .Caption = labelText
+        If wasSaved Then ThisWorkbook.Saved = True
+    End With
+Finished:
 End Sub
 
 Private Sub SetSelectionButtonCaption(ByVal caption As String)
