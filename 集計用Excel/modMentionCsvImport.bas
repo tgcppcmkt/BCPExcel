@@ -859,13 +859,35 @@ End Sub
 
 Private Sub LogProblem(ByVal logPath As String, ByVal operation As String, ByVal detail As String)
     Dim files As Object, output As Object, message As String
-    On Error Resume Next
-    message = Format$(Now, "yyyy-mm-dd hh:nn:ss") & "  " & operation & "  " & detail
+    Dim loggedAt As Date, stem As String, candidate As String
+    Static lastStem As String, sequence As Long
+    On Error GoTo Failed
+    loggedAt = Now
+    message = Format$(loggedAt, "yyyy-mm-dd hh:nn:ss") & "  " & operation & "  " & detail
     Debug.Print message
+    If Len(logPath) = 0 Then Exit Sub
     Set files = CreateObject("Scripting.FileSystemObject")
-    Set output = files.OpenTextFile(logPath, 8, True, -1) ' 追記、Unicode
-    If Not output Is Nothing Then
-        output.WriteLine message
-        output.Close
+    stem = files.BuildPath(files.GetParentFolderName(logPath), _
+        Format$(loggedAt, "yyyymmdd") & "_" & files.GetBaseName(logPath))
+    If stem <> lastStem Then
+        sequence = 1
+        lastStem = stem
     End If
+    Do
+        candidate = stem
+        If sequence > 1 Then candidate = stem & "_" & Format$(sequence, "000")
+        ' 上書き禁止で新規作成し、同名のファイルがある場合だけ次の番号を試す。
+        On Error Resume Next
+        Err.Clear
+        Set output = files.CreateTextFile(candidate & ".log", False, True)
+        If Err.Number <> 0 And Err.Number <> 58 Then Exit Sub
+        On Error GoTo Failed
+        sequence = sequence + 1
+    Loop While output Is Nothing
+    output.WriteLine message
+    output.Close
+    Exit Sub
+
+Failed:
+    Debug.Print Err.Description
 End Sub

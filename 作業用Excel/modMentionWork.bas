@@ -1073,6 +1073,7 @@ End Sub
 Private Sub UpdateLogIndicator()
     Const FILE_NOT_FOUND As Long = 2
     Const DIRECTORY_FLAG As Long = 16
+    Dim logName As String, suffix As String
     Dim info As WorkFileInfo, logPath As String, labelText As String
     Dim wasSaved As Boolean, alert As Boolean, textColor As Long
 
@@ -1085,6 +1086,25 @@ Private Sub UpdateLogIndicator()
     ElseIf Err.LastDllError <> FILE_NOT_FOUND Then
         ' 通信障害やアクセス拒否では表示を維持し、次回再確認する。
         Exit Sub
+    End If
+
+    If labelText = "更新" Then
+        logName = Dir$(ThisWorkbook.Path & Application.PathSeparator & "????????_集計エラー*.log", _
+                       vbReadOnly Or vbHidden Or vbSystem)
+        Do While Len(logName) > 0
+            logName = LCase$(logName)
+            If logName Like "########_集計エラー.log" Then
+                labelText = "ログ確認"
+                Exit Do
+            ElseIf logName Like "########_集計エラー_###*.log" Then
+                suffix = Mid$(logName, Len("yyyymmdd_集計エラー_") + 1)
+                If Not Left$(suffix, Len(suffix) - 4) Like "*[!0-9]*" Then
+                    labelText = "ログ確認"
+                    Exit Do
+                End If
+            End If
+            logName = Dir$()
+        Loop
     End If
 
     alert = (labelText = "ログ確認")
