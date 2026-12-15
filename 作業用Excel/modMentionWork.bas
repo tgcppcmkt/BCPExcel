@@ -1074,26 +1074,32 @@ Private Sub UpdateLogIndicator()
     Const FILE_NOT_FOUND As Long = 2
     Const DIRECTORY_FLAG As Long = 16
     Dim info As WorkFileInfo, logPath As String, labelText As String
-    Dim wasSaved As Boolean
+    Dim wasSaved As Boolean, alert As Boolean, textColor As Long
 
     On Error GoTo Finished
     If Len(ThisWorkbook.Path) = 0 Or InStr(ThisWorkbook.Path, "://") > 0 Then Exit Sub
     logPath = ThisWorkbook.Path & Application.PathSeparator & "集計エラー.log"
     labelText = "更新"
     If GetFileAttributesExW(StrPtr(logPath), 0, info) <> 0 Then
-        If (info.attributes And DIRECTORY_FLAG) = 0 Then labelText = "更新" & vbLf & "（ログ確認）"
+        If (info.attributes And DIRECTORY_FLAG) = 0 Then labelText = "ログ確認"
     ElseIf Err.LastDllError <> FILE_NOT_FOUND Then
         ' 通信障害やアクセス拒否では表示を維持し、次回再確認する。
         Exit Sub
     End If
 
+    alert = (labelText = "ログ確認")
+    If alert Then textColor = RGB(192, 0, 0)
     With WorkList().Buttons(1)
-        If Replace(.Caption, vbCr, vbNullString) = labelText Then Exit Sub
+        If .Caption = labelText Then
+            If .Font.Color = textColor And .Font.Bold = alert Then Exit Sub
+        End If
         wasSaved = ThisWorkbook.Saved
-        .Caption = labelText
-        If wasSaved Then ThisWorkbook.Saved = True
+        If .Caption <> labelText Then .Caption = labelText
+        .Font.Color = textColor
+        .Font.Bold = alert
     End With
 Finished:
+    If wasSaved Then ThisWorkbook.Saved = True
 End Sub
 
 Private Sub SetSelectionButtonCaption(ByVal caption As String)
