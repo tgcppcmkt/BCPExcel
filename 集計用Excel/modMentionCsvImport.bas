@@ -1,6 +1,26 @@
 Attribute VB_Name = "modMentionCsvImport"
 Option Explicit
 
+#If VBA7 Then
+Private Declare PtrSafe Function CreateFileW Lib "kernel32" (ByVal pathPtr As LongPtr, ByVal accessMask As Long, _
+    ByVal sharing As Long, ByVal security As LongPtr, ByVal creation As Long, ByVal flags As Long, ByVal hTemplate As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetFileTime Lib "kernel32" (ByVal h As LongPtr, ByRef created As Currency, _
+    ByRef accessed As Currency, ByRef written As Currency) As Long
+Private Declare PtrSafe Sub GetSystemTimeAsFileTime Lib "kernel32" (ByRef utc As Currency)
+Private Declare PtrSafe Function SetFileInformationByHandle Lib "kernel32" (ByVal h As LongPtr, ByVal infoClass As Long, _
+    ByRef disposition As Byte, ByVal size As Long) As Long
+Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal h As LongPtr) As Long
+#Else
+Private Declare Function CreateFileW Lib "kernel32" (ByVal pathPtr As Long, ByVal accessMask As Long, _
+    ByVal sharing As Long, ByVal security As Long, ByVal creation As Long, ByVal flags As Long, ByVal hTemplate As Long) As Long
+Private Declare Function GetFileTime Lib "kernel32" (ByVal h As Long, ByRef created As Currency, _
+    ByRef accessed As Currency, ByRef written As Currency) As Long
+Private Declare Sub GetSystemTimeAsFileTime Lib "kernel32" (ByRef utc As Currency)
+Private Declare Function SetFileInformationByHandle Lib "kernel32" (ByVal h As Long, ByVal infoClass As Long, _
+    ByRef disposition As Byte, ByVal size As Long) As Long
+Private Declare Function CloseHandle Lib "kernel32" (ByVal h As Long) As Long
+#End If
+
 Private Const INBOX_NAME As String = "書き込み用"
 Private Const SUMMARY_SHEET As String = "集計"
 Private Const HISTORY_SHEET As String = "取込履歴"
@@ -292,6 +312,7 @@ CleanUp:
     If resetSaved Then
         On Error GoTo CloseFailed
         If Not ThisWorkbook.Saved Then Err.Raise IMPORT_ERROR, , "未保存の変更があります。"
+        CleanWorkerTemps files
         ThisWorkbook.Close
     ElseIf logPublished Then
         MsgBox "ログは格納しましたが、クリアを保存できませんでした。" & _
@@ -308,6 +329,51 @@ Failed:
 CloseFailed:
     MsgBox "ログとクリア結果は保存しましたが、集計用Excelを閉じられませんでした。" & _
            vbCrLf & Err.Description & vbCrLf & logPath, vbExclamation
+End Sub
+
+' ログ格納と集計の保存が成功した後だけ、直下のWorker一時ファイルを整理する。
+Private Sub CleanWorkerTemps(ByVal files As Object)
+    Dim inbox As Object, item As Object, paths As New Collection, candidate As Variant
+    Dim cutoff As Currency, localCutoff As Date
+    On Error GoTo Done
+    Set inbox = files.GetFolder(files.BuildPath(ThisWorkbook.Path, INBOX_NAME))
+    If (inbox.Attributes And REPARSE_POINT_ATTRIBUTE) <> 0 Then Exit Sub
+    ' FILETIMEは100ns単位。Currencyで受けると数値上はミリ秒になる。
+    GetSystemTimeAsFileTime cutoff
+    cutoff = cutoff - 8@ * 60 * 60 * 1000
+    localCutoff = DateAdd("h", -8, Now)
+    For Each item In inbox.Files
+        If LCase$(item.Name) Like "~mr-*.tmp" Then
+            If (item.Attributes And REPARSE_POINT_ATTRIBUTE) = 0 Then
+                If item.DateCreated <= localCutoff And item.DateLastModified <= localCutoff Then paths.Add item.Path
+            End If
+        End If
+    Next item
+    For Each candidate In paths
+        TryDeleteWorkerTemp CStr(candidate), cutoff
+    Next candidate
+Done:
+End Sub
+
+Private Sub TryDeleteWorkerTemp(ByVal filePath As String, ByVal cutoff As Currency)
+#If VBA7 Then
+    Dim h As LongPtr
+#Else
+    Dim h As Long
+#End If
+    Dim created As Currency, accessed As Currency, written As Currency, deleteFlag As Byte
+    On Error GoTo Done
+    If (GetAttr(filePath) And (vbDirectory Or REPARSE_POINT_ATTRIBUTE)) <> 0 Then Exit Sub
+    ' DELETE + FILE_READ_ATTRIBUTES、共有なし、既存のみ。リンク先を開かない。
+    h = CreateFileW(StrPtr(filePath), &H10080, 0, 0, 3, &H200000, 0)
+    If h = -1 Then Exit Sub
+    If GetFileTime(h, created, accessed, written) = 0 Then GoTo Done
+    If created <= 0 Or written <= 0 Or created > cutoff Or written > cutoff Then GoTo Done
+    ' 確認したハンドルで削除を予約。使用中・権限不足時は強制削除しない。
+    deleteFlag = 1
+    SetFileInformationByHandle h, 4, deleteFlag, 1
+Done:
+    If h <> 0 And h <> -1 Then CloseHandle h
 End Sub
 
 Private Sub EnsureHistoryCanBeCleared(ByVal files As Object, ByVal inbox As String, ByVal history As Worksheet)
